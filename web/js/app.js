@@ -1,6 +1,7 @@
 import { sb, msgErro } from './supa.js';
 import { estado, carregarBase, ehGerencia, setorNome } from './estado.js';
 import { h, limpar, toast, confirmar } from './ui.js';
+import { ic } from './icones.js';
 import { sincronizar, aoMudarFila, itensFila } from './sync.js';
 import { fila, limparTudo } from './idb.js';
 import { DOMINIO_LOGIN, VAPID_PUBLIC_KEY } from './config.js';
@@ -30,20 +31,23 @@ const ROTAS = [
   { re: /^#\/admin(?:\/(\w+))?$/, tela: admin, nav: 'admin', gerencia: true, largo: true },
 ];
 
+// [id, link, ícone, nome, grupo]
 const NAV_GESTOR = [
-  ['inicio', '#/inicio', '✅', 'Hoje'],
-  ['pendencias', '#/pendencias', '📌', 'Pendências'],
-  ['historico', '#/historico', '🗂️', 'Histórico'],
-  ['alertas', '#/alertas', '🔔', 'Avisos'],
+  ['inicio', '#/inicio', 'hoje', 'Checklists de hoje', null],
+  ['pendencias', '#/pendencias', 'pendencia', 'Pendências', null],
+  ['historico', '#/historico', 'historico', 'Histórico do setor', null],
+  ['alertas', '#/alertas', 'aviso', 'Avisos', null],
 ];
 const NAV_GERENCIA = [
-  ['painel', '#/painel', '📊', 'Painel'],
-  ['inicio', '#/inicio', '✅', 'Checklists'],
-  ['pendencias', '#/pendencias', '📌', 'Pendências'],
-  ['relatorios', '#/relatorios', '📄', 'Relatórios'],
-  ['admin', '#/admin', '⚙️', 'Admin'],
-  ['alertas', '#/alertas', '🔔', 'Avisos'],
+  ['painel', '#/painel', 'painel', 'Painel', 'Acompanhamento'],
+  ['inicio', '#/inicio', 'hoje', 'Checklists de hoje', 'Acompanhamento'],
+  ['pendencias', '#/pendencias', 'pendencia', 'Pendências', 'Acompanhamento'],
+  ['historico', '#/historico', 'historico', 'Histórico', 'Acompanhamento'],
+  ['relatorios', '#/relatorios', 'relatorio', 'Relatórios', 'Gestão'],
+  ['admin', '#/admin', 'admin', 'Cadastros', 'Gestão'],
+  ['alertas', '#/alertas', 'aviso', 'Avisos', 'Gestão'],
 ];
+const NOMES_ROTA = { inicio: 'Checklists de hoje', pendencias: 'Pendências', historico: 'Histórico', alertas: 'Avisos', painel: 'Painel', relatorios: 'Relatórios', admin: 'Cadastros' };
 
 let naoLidos = 0;
 let qtdFila = 0;
@@ -57,15 +61,21 @@ async function rotear() {
   const params = hash.match(rota.re).slice(1);
 
   if (rota.cheia) {
+    document.body.classList.remove('menu-aberto', 'eu-aberto');
+    document.body.classList.add('no-preencher');
     limpar(app);
     const area = h('div');
     app.append(area);
     return rodar(rota.tela, area, params);
   }
-  const main = h('main', { class: rota.largo ? 'largo' : '' });
-  limpar(app, topo(), main, nav(rota.nav));
+  document.body.classList.remove('menu-aberto', 'eu-aberto', 'no-preencher');
+  const main = h('main', { class: 'wrap' + (rota.largo ? ' largo' : ''), id: 'conteudo' });
+  limpar(app, ...estrutura(rota.nav), main);
   window.scrollTo(0, 0);
   await rodar(rota.tela, main, params);
+  const t = document.getElementById('pg-titulo');
+  const h1 = main.querySelector('h1');
+  if (t && h1) t.textContent = h1.textContent;
   atualizarNaoLidos();
 }
 
@@ -79,33 +89,76 @@ async function rodar(tela, el, params) {
   }
 }
 
-function topo() {
-  const sub = ehGerencia() ? 'Gerência' : setorNome(estado.perfil?.setor_id);
-  return h('header', { class: 'topo' },
-    h('div', { class: 'marca' }, 'Checklist Pannemix', h('small', null, `${estado.perfil?.nome || ''}, ${sub}`)),
-    h('span', { class: 'sync', id: 'sync' }),
-    h('button', { class: 'sair', onclick: sair }, 'Sair'));
+// barra do topo + gaveta preta, no padrão da tela de folha
+function estrutura(ativo) {
+  const ger = ehGerencia();
+  const sub = ger ? 'Gerência' : setorNome(estado.perfil?.setor_id);
+  const nome = estado.perfil?.nome || '';
+  const iniciais = nome.split(/\s+/).filter(Boolean).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
+  const fecharMenu = () => { document.body.classList.remove('menu-aberto'); };
+
+  const itens = ger ? NAV_GERENCIA : NAV_GESTOR;
+  let grupo = null;
+  const links = [];
+  itens.forEach(([id, href, icone, rotulo, g]) => {
+    if (g && g !== grupo) { grupo = g; links.push(h('div', { class: 'nav-g' }, g)); }
+    links.push(h('a', { href, 'aria-current': id === ativo ? 'page' : null, onclick: fecharMenu },
+      ic(icone), h('span', null, rotulo),
+      id === 'alertas' ? h('span', { class: 'cont oculto', id: 'cont-alertas' }) : null));
+  });
+
+  const side = h('aside', { class: 'side', id: 'side', 'aria-label': 'Menu principal' },
+    h('div', { class: 'side-brand' },
+      h('i', { class: 'wheat', 'aria-hidden': 'true' }),
+      h('div', null, h('i', { class: 'wm', role: 'img', 'aria-label': 'Pannemix' }), h('span', { class: 'rh' }, `Checklist dos gestores, ${sub}`)),
+      h('button', { class: 'fechar', 'aria-label': 'Fechar menu', onclick: fecharMenu }, ic('fechar', 18))),
+    h('nav', { class: 'nav' }, links),
+    h('div', { class: 'side-foot' }, h('span', { class: 'lema' }, 'O pão nosso é para todos')));
+
+  const fundo = h('div', { class: 'menu-fundo', onclick: fecharMenu });
+
+  const top = h('header', { class: 'top2' },
+    h('button', { class: 'menu-bt', 'aria-controls': 'side', onclick: () => {
+      document.body.classList.remove('eu-aberto');
+      document.body.classList.toggle('menu-aberto');
+    } }, h('span', { class: 'hb', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), h('span', { class: 'lbl' }, 'Menu')),
+    h('a', { class: 'brand2', href: ger ? '#/painel' : '#/inicio', 'aria-label': 'Checklist Pannemix, início' },
+      h('i', { class: 'wheat', 'aria-hidden': 'true' }), h('i', { class: 'wm', 'aria-hidden': 'true' }), h('span', { class: 'rh' }, 'Checklist')),
+    h('div', { class: 'top-t', 'aria-hidden': 'true' }, h('span', { class: 'crumb' }, sub), h('b', { id: 'pg-titulo' }, NOMES_ROTA[ativo] || '')),
+    h('span', { class: 'sync', id: 'sync', role: 'status' }),
+    h('button', { class: 'eu-bt', 'aria-label': 'Minha conta', onclick: (e) => { e.stopPropagation(); document.body.classList.toggle('eu-aberto'); } },
+      h('span', { class: 'av', 'aria-hidden': 'true' }, iniciais || '?'), h('b', null, nome.split(' ')[0]),
+      h('span', { class: 'ponto oculto', id: 'ponto-alertas' })));
+
+  const eu = h('div', { class: 'eu-menu', role: 'menu' },
+    h('div', { class: 'quem' }, h('b', null, nome), h('span', null, ger ? 'Gerência' : `Gestor da ${sub}`)),
+    h('a', { href: '#/alertas', role: 'menuitem', onclick: () => document.body.classList.remove('eu-aberto') }, ic('aviso', 18), 'Avisos e notificações'),
+    h('button', { role: 'menuitem', onclick: sair }, ic('sair', 18), 'Sair'));
+
+  setTimeout(pintarSync, 0);
+  return [side, fundo, top, eu];
 }
 
-function nav(ativo) {
-  const itens = ehGerencia() ? NAV_GERENCIA : NAV_GESTOR;
-  const el = h('nav', { class: 'nav', 'aria-label': 'Menu' },
-    itens.map(([id, href, ic, nome]) => h('a', { href, class: id === ativo ? 'ativo' : '', 'aria-current': id === ativo ? 'page' : null },
-      h('span', { class: 'ic', 'aria-hidden': 'true' }, ic), nome,
-      id === 'alertas' ? h('span', { class: 'bolinha oculto', id: 'bolinha-alertas' }) : null)));
-  setTimeout(pintarSync, 0);
-  return el;
-}
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.eu-menu') && !e.target.closest('.eu-bt')) document.body.classList.remove('eu-aberto');
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.body.classList.remove('menu-aberto', 'eu-aberto'); });
+window.addEventListener('scroll', () => document.body.classList.toggle('rolou', window.scrollY > 40), { passive: true });
 
 function pintarSync() {
   const el = document.getElementById('sync');
-  if (!el) return;
-  el.className = 'sync';
-  if (!navigator.onLine) { el.classList.add('offline'); el.textContent = qtdFila ? `Sem internet, ${qtdFila} para enviar` : 'Sem internet'; }
-  else if (qtdFila) { el.classList.add('fila'); el.textContent = `Enviando ${qtdFila}…`; }
-  else el.textContent = 'Em dia';
-  const b = document.getElementById('bolinha-alertas');
-  if (b) { b.textContent = naoLidos > 9 ? '9+' : naoLidos; b.classList.toggle('oculto', !naoLidos); }
+  if (el) {
+    el.className = 'sync';
+    let txt = 'Em dia';
+    if (!navigator.onLine) { el.classList.add('offline'); txt = qtdFila ? `Sem internet, ${qtdFila} na fila` : 'Sem internet'; }
+    else if (qtdFila) { el.classList.add('fila'); txt = `Enviando ${qtdFila}`; }
+    el.title = txt;
+    limpar(el, h('span', null, txt));
+  }
+  const c = document.getElementById('cont-alertas');
+  if (c) { c.textContent = naoLidos > 9 ? '9+' : naoLidos; c.classList.toggle('oculto', !naoLidos); }
+  const pt = document.getElementById('ponto-alertas');
+  if (pt) pt.classList.toggle('oculto', !naoLidos);
 }
 
 async function atualizarNaoLidos() {
@@ -151,11 +204,15 @@ function telaLogin(erro) {
   h('label', { class: 'campo', for: 'senha' }, h('span', null, 'Senha ou PIN'), senha),
   botao);
   limpar(app, h('div', { class: 'login' },
+    h('div', { class: 'auth-marca' },
+      h('i', { class: 'wheat', 'aria-hidden': 'true' }),
+      h('i', { class: 'wm', role: 'img', 'aria-label': 'Pannemix' }),
+      h('span', null, 'Checklist dos gestores')),
     h('div', { class: 'cartao bloco' },
-      h('div', { class: 'selo', 'aria-hidden': 'true' }, '✅'),
-      h('h1', null, 'Checklist dos Gestores'),
-      h('p', { class: 'suave' }, 'Pannemix. Entre com o usuário que a gerência cadastrou para você.'),
-      form)));
+      h('h1', null, 'Entrar'),
+      h('p', { class: 'suave' }, 'Use o usuário e o PIN que a gerência cadastrou para você.'),
+      form),
+    h('span', { class: 'lema' }, 'O pão nosso é para todos')));
   usuario.focus();
 }
 

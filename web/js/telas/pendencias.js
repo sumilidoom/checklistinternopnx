@@ -4,6 +4,7 @@ import { estado, ehGerencia, setorNome } from '../estado.js';
 import { tirarFoto, urlBlob } from '../media.js';
 import { h, limpar, toast, modal, verFoto, dataHora, uuid, STATUS_PEND } from '../ui.js';
 import { cartaoPendencia } from './inicio.js';
+import { ic } from '../icones.js';
 
 const ABERTAS = ['aberta', 'em_andamento', 'reaberta'];
 const filtro = { aba: 'para', status: 'abertas', setor: '' };
@@ -55,7 +56,7 @@ async function lista(main) {
 // ------------------------------------------------------------------ detalhe
 async function detalhe(main, id) {
   if (!navigator.onLine) {
-    return limpar(main, h('a', { href: '#/pendencias' }, '‹ Pendências'), h('div', { class: 'vazio' }, 'Precisa de internet para abrir a pendência.'));
+    return limpar(main, h('a', { class: 'voltar-link', href: '#/pendencias' }, ic('voltar', 16), 'Pendências'), h('div', { class: 'vazio' }, 'Precisa de internet para abrir a pendência.'));
   }
   limpar(main, h('p', { class: 'suave' }, 'Carregando…'));
   const [{ data: p, error }, { data: comentarios }] = await Promise.all([
@@ -63,7 +64,7 @@ async function detalhe(main, id) {
     sb.from('ck_comentarios').select('id, texto, criado_em, usuario_id').eq('pendencia_id', id).order('criado_em'),
   ]);
   if (error) throw error;
-  if (!p) return limpar(main, h('a', { href: '#/pendencias' }, '‹ Pendências'), h('div', { class: 'vazio' }, 'Pendência não encontrada.'));
+  if (!p) return limpar(main, h('a', { class: 'voltar-link', href: '#/pendencias' }, ic('voltar', 16), 'Pendências'), h('div', { class: 'vazio' }, 'Pendência não encontrada.'));
 
   const ids = [p.aberta_por, p.resolvida_por, p.confirmada_por, ...(comentarios || []).map((c) => c.usuario_id)].filter(Boolean);
   const { data: pessoas } = await sb.from('ck_perfis').select('id, nome').in('id', [...new Set(ids)]);
@@ -128,7 +129,7 @@ async function detalhe(main, id) {
         h('h2', null, 'Marcar como resolvida'),
         msg,
         h('label', { class: 'campo' }, h('span', null, 'O que foi feito?'), texto),
-        h('button', { class: 'foto-btn', onclick: async () => { blob = await tirarFoto(); if (blob) limpar(prev, h('img', { src: urlBlob(blob), alt: 'Foto de como ficou' })); } }, '📷 Foto de como ficou'),
+        h('button', { class: 'foto-btn', onclick: async () => { blob = await tirarFoto(); if (blob) limpar(prev, h('img', { src: urlBlob(blob), alt: 'Foto de como ficou' })); } }, ic('camera', 20), 'Foto de como ficou'),
         prev,
         h('div', { class: 'acoes' }, h('button', { class: 'btn sec', onclick: fechar }, 'Cancelar'), salvarBtn));
     });
@@ -169,8 +170,8 @@ async function detalhe(main, id) {
 
   const caixaComentario = h('textarea', { placeholder: 'Escreva um comentário' });
   limpar(main,
-    h('a', { href: '#/pendencias' }, '‹ Pendências'),
-    h('h1', { style: { marginTop: '.6rem' } }, p.titulo),
+    h('a', { class: 'voltar-link', href: '#/pendencias' }, ic('voltar', 16), 'Pendências'),
+    h('h1', null, p.titulo),
     h('div', { class: 'chips' },
       h('span', { class: `etiqueta ${vencida ? 'atrasado' : p.status === 'confirmada' ? 'feito' : 'pendente'}` }, vencida ? 'Vencida' : STATUS_PEND[p.status]),
       p.critico ? h('span', { class: 'etiqueta atrasado' }, 'Item crítico') : null),

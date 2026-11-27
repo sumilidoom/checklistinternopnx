@@ -2,6 +2,7 @@
 import { sb, msgErro, enviarArquivo, urlAssinada } from '../supa.js';
 import { estado, carregarBase, setorNome } from '../estado.js';
 import { tirarFoto } from '../media.js';
+import { ic } from '../icones.js';
 import { h, limpar, toast, modal, confirmar, hhmm, uuid, NOMES_DIAS } from '../ui.js';
 
 const ABAS = [['checklists', 'Checklists'], ['setores', 'Setores'], ['usuarios', 'Usuários'], ['ajustes', 'Ajustes']];
@@ -166,7 +167,7 @@ function formPergunta(c, p, depois) {
       h('div', { class: 'campo' },
         h('span', { style: { fontWeight: 700 } }, 'Foto "Assim é o certo"'),
         h('div', { class: 'acoes', style: { marginTop: '.3rem' } },
-          h('button', { class: 'btn sec peq', onclick: async () => { fotoNova = await tirarFoto(); mostrarRef(); } }, '📷 Escolher foto'),
+          h('button', { class: 'btn sec peq', onclick: async () => { fotoNova = await tirarFoto(); mostrarRef(); } }, ic('camera', 16), 'Escolher foto'),
           (fotoRef || fotoNova) ? h('button', { class: 'btn sec peq', onclick: (e) => { fotoRef = null; fotoNova = null; mostrarRef(); e.target.remove(); } }, 'Remover foto') : null),
         prevRef),
       h('div', { class: 'acoes' },

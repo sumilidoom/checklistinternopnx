@@ -1,12 +1,14 @@
 // Service worker: deixa o app abrir sem internet e recebe as notificações push.
-const VERSAO = 'ck-v2';
+const VERSAO = 'ck-v3';
 const ARQUIVOS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/config.js', 'js/supa.js', 'js/idb.js', 'js/ui.js', 'js/nota.js', 'js/media.js', 'js/estado.js', 'js/sync.js',
   'js/telas/inicio.js', 'js/telas/preencher.js', 'js/telas/pendencias.js', 'js/telas/historico.js', 'js/telas/alertas.js',
   'js/telas/painel.js', 'js/telas/relatorios.js', 'js/telas/admin.js',
   'vendor/supabase.js', 'icons/icon-192.png', 'icons/icon-512.png',
-  'fonts/atkinson-hyperlegible-latin-400-normal.woff2', 'fonts/atkinson-hyperlegible-latin-700-normal.woff2',
+  'js/icones.js', 'img/trigo.png', 'img/pannemix.png',
+  'fonts/hanken-grotesk-latin-400-normal.woff2', 'fonts/hanken-grotesk-latin-500-normal.woff2', 'fonts/hanken-grotesk-latin-600-normal.woff2',
+  'fonts/hanken-grotesk-latin-700-normal.woff2', 'fonts/hanken-grotesk-latin-800-normal.woff2',
 ];
 
 self.addEventListener('install', (e) => {

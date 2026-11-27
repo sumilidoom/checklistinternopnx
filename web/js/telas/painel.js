@@ -4,7 +4,7 @@ import { estado, setorNome } from '../estado.js';
 import { semaforo, NOME_SEMAFORO } from '../nota.js';
 import { h, limpar, verFoto, hojeISO, somarDias, inicioMes, dataBR, dataCurta, numBR } from '../ui.js';
 
-const CORES = ['#12406B', '#7B4FA0', '#B9862A', '#1B8A9A', '#5B6670', '#A33D5C'];
+const CORES = ['#191919', '#CB6527', '#2F55A4', '#9A9A95', '#D9AD50', '#22744A'];
 const periodo = { tipo: '7', ini: null, fim: null };
 
 function datasDoPeriodo() {
@@ -103,7 +103,7 @@ function grafico(d, ini, fim, corSetor) {
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Evolução da nota por setor' });
 
   [0, 25, 50, 75, 90, 100].forEach((n) => {
-    svg.append(el('line', { x1: m.l, x2: W - m.r, y1: py(n), y2: py(n), stroke: n === 75 ? '#E5A100' : n === 90 ? '#157F3B' : 'currentColor', 'stroke-opacity': n === 75 || n === 90 ? 0.6 : 0.12, 'stroke-dasharray': n === 75 || n === 90 ? '6 4' : '' }));
+    svg.append(el('line', { x1: m.l, x2: W - m.r, y1: py(n), y2: py(n), stroke: n === 75 ? '#D9AD50' : n === 90 ? '#22744A' : 'currentColor', 'stroke-opacity': n === 75 || n === 90 ? 0.6 : 0.12, 'stroke-dasharray': n === 75 || n === 90 ? '6 4' : '' }));
     if (n !== 100) svg.append(el('text', { x: m.l - 6, y: py(n) + 4, 'text-anchor': 'end', 'font-size': 12, fill: 'currentColor', opacity: 0.7 }, n));
   });
   const passo = Math.max(1, Math.ceil(dias.length / 10));

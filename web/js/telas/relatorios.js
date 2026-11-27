@@ -2,6 +2,7 @@
 import { sb, msgErro } from '../supa.js';
 import { estado, setorNome } from '../estado.js';
 import { NOME_SEMAFORO } from '../nota.js';
+import { ic } from '../icones.js';
 import { h, limpar, toast, hojeISO, somarDias, dataBR, dataHora, numBR, STATUS_PEND } from '../ui.js';
 
 const f = { setor: '', checklist: '', ini: null, fim: null };
@@ -110,8 +111,8 @@ function desenhar(el) {
           h('td', null, setorNome(sid)), h('td', { class: 'num' }, notas.length),
           h('td', { class: 'num' }, numBR(notas.reduce((a, b) => a + b, 0) / notas.length)))))) ),
       h('div', { class: 'acoes' },
-        h('button', { class: 'btn', onclick: () => exportarExcel().catch((e) => toast(msgErro(e))) }, '📊 Exportar Excel'),
-        h('button', { class: 'btn sec', onclick: () => exportarPDF().catch((e) => toast(msgErro(e))) }, '📄 Exportar PDF'))),
+        h('button', { class: 'btn', onclick: () => exportarExcel().catch((e) => toast(msgErro(e))) }, ic('baixar', 18), 'Exportar Excel'),
+        h('button', { class: 'btn sec', onclick: () => exportarPDF().catch((e) => toast(msgErro(e))) }, ic('baixar', 18), 'Exportar PDF'))),
     h('div', { class: 'bloco' },
       h('h2', null, 'Checklists enviados'),
       execucoes.length ? h('div', { class: 'tabela-wrap' }, h('table', null,
@@ -180,7 +181,7 @@ async function exportarPDF() {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const L = linhas();
-  const azul = [18, 64, 107];
+  const azul = [21, 21, 21];
   const f2 = dados.filtro;
 
   doc.setFillColor(...azul); doc.rect(0, 0, 297, 22, 'F');

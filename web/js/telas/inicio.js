@@ -3,6 +3,7 @@ import { sb, msgErro } from '../supa.js';
 import { estado, carregarBase, ehGerencia, setorNome } from '../estado.js';
 import { kv, rascunhos } from '../idb.js';
 import { itensFila, tentarDeNovo, descartar } from '../sync.js';
+import { ic } from '../icones.js';
 import { h, limpar, agoraLocal, minutos, hhmm, inicioSemana, inicioMes, dataHora, confirmar, toast, NOMES_DIAS } from '../ui.js';
 
 export function inicioPeriodo(ck, hoje) {
@@ -51,7 +52,8 @@ export async function render(main) {
         h('div', { class: 'nome' }, ck.nome, ehGerencia() ? h('span', { class: 'suave' }, ` (${setorNome(ck.setor_id)})`) : null),
         h('div', { class: 'detalhe' }, detalhe)),
       st.texto ? h('span', { class: `etiqueta ${st.tipo}` }, st.texto) : null,
-      st.tipo === 'feito' && st.exec.semaforo ? h('span', { class: `semaforo ${st.exec.semaforo}`, 'aria-label': 'semáforo' }) : null);
+      st.tipo === 'feito' && st.exec.semaforo ? h('span', { class: `semaforo ${st.exec.semaforo}`, 'aria-label': 'semáforo' }) : null,
+      href ? ic('seta', 18) : null);
   };
 
   const comStatus = meus.map((ck) => ({ ck, st: status(ck) }));

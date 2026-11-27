@@ -3,6 +3,7 @@ import { sb, msgErro, urlsAssinadas } from '../supa.js';
 import { estado, ehGerencia, setorNome } from '../estado.js';
 import { NOME_SEMAFORO } from '../nota.js';
 import { h, limpar, toast, verFoto, dataHora, dataBR, numBR } from '../ui.js';
+import { ic } from '../icones.js';
 
 const POR_PAGINA = 30;
 const filtro = { setor: '' };
@@ -38,14 +39,14 @@ async function lista(main, pagina = 0, acumulado = []) {
       h('div', { class: 'corpo' },
         h('div', { class: 'nome' }, e.checklist?.nome, ehGerencia() ? h('span', { class: 'suave' }, ` (${setorNome(e.setor_id)})`) : null),
         h('div', { class: 'detalhe' }, `${dataHora(e.hora_aparelho)}, ${e.usuario?.nome || ''}`),
-        h('div', { class: 'detalhe' }, `✅ ${e.qtd_ok}   ❌ ${e.qtd_problema}   ➖ ${e.qtd_na}${e.dentro_janela ? '' : '   fora do horário'}`)),
+        h('div', { class: 'detalhe' }, `${e.qtd_ok} OK, ${e.qtd_problema} com problema${e.qtd_na ? `, ${e.qtd_na} não usados` : ''}${e.dentro_janela ? '' : ', fora do horário'}`)),
       e.nota !== null ? h('span', { class: `semaforo ${e.semaforo}` }, numBR(e.nota)) : null))
       : h('div', { class: 'vazio' }, 'Nenhum checklist enviado ainda.'),
     data.length === POR_PAGINA ? h('button', { class: 'btn sec cheio', onclick: () => lista(main, pagina + 1, todos) }, 'Carregar mais') : null);
 }
 
 async function detalhe(main, id) {
-  if (!navigator.onLine) return limpar(main, h('a', { href: '#/historico' }, '‹ Histórico'), h('div', { class: 'vazio' }, 'Precisa de internet para abrir o checklist.'));
+  if (!navigator.onLine) return limpar(main, h('a', { class: 'voltar-link', href: '#/historico' }, ic('voltar', 16), 'Histórico'), h('div', { class: 'vazio' }, 'Precisa de internet para abrir o checklist.'));
   limpar(main, h('p', { class: 'suave' }, 'Carregando…'));
 
   const [{ data: e, error }, { data: respostas }, { data: comentarios }] = await Promise.all([
@@ -54,7 +55,7 @@ async function detalhe(main, id) {
     sb.from('ck_comentarios').select('id, texto, criado_em, usuario:ck_perfis(nome)').eq('execucao_id', id).order('criado_em'),
   ]);
   if (error) throw error;
-  if (!e) return limpar(main, h('a', { href: '#/historico' }, '‹ Histórico'), h('div', { class: 'vazio' }, 'Checklist não encontrado.'));
+  if (!e) return limpar(main, h('a', { class: 'voltar-link', href: '#/historico' }, ic('voltar', 16), 'Histórico'), h('div', { class: 'vazio' }, 'Checklist não encontrado.'));
 
   const { data: pends } = await sb.from('ck_pendencias').select('id, resposta_id, status, setor_responsavel').eq('execucao_id', id);
   const caminhos = (respostas || []).flatMap((r) => [...(r.fotos || []).map((f) => f.url), r.audio_url]);
@@ -62,8 +63,8 @@ async function detalhe(main, id) {
   const caixa = h('textarea', { placeholder: 'Escreva um comentário' });
 
   limpar(main,
-    h('a', { href: '#/historico' }, '‹ Histórico'),
-    h('h1', { style: { marginTop: '.6rem' } }, e.checklist?.nome),
+    h('a', { class: 'voltar-link', href: '#/historico' }, ic('voltar', 16), 'Histórico'),
+    h('h1', null, e.checklist?.nome),
     h('div', { class: 'bloco' },
       h('div', { style: { display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' } },
         e.nota !== null ? h('div', { class: 'nota-grande' }, numBR(e.nota)) : null,
@@ -76,14 +77,14 @@ async function detalhe(main, id) {
         h('b', null, 'Preenchido: '), dataHora(e.hora_aparelho), e.dentro_janela ? ' (no horário)' : ' (fora do horário)', h('br'),
         h('b', null, 'Recebido: '), dataHora(e.enviado_em), h('br'),
         h('b', null, 'Dia: '), dataBR(e.data_ref)),
-      h('p', null, `✅ ${e.qtd_ok} Está OK   ❌ ${e.qtd_problema} com problema   ➖ ${e.qtd_na} não usamos`)),
+      h('div', { class: 'resumo-numeros', style: { marginTop: '14px' } }, h('div', { class: 'ok' }, h('b', null, e.qtd_ok), 'Está OK'), h('div', { class: 'prob' }, h('b', null, e.qtd_problema), 'Com problema'), h('div', null, h('b', null, e.qtd_na), 'Não usamos'))),
     h('div', { class: 'bloco' },
       h('h2', null, 'Respostas'),
       (respostas || []).map((r) => {
-        const marca = r.tipo_copia === 'informativo' ? '🔢' : { ok: '✅', problema: '❌', na: '➖' }[r.resposta];
+        const marca = h('span', { class: `marca ${r.resposta === 'ok' || r.resposta === 'problema' ? r.resposta : ''}` }, ic(r.tipo_copia === 'informativo' ? 'numero' : { ok: 'ok', problema: 'problema', na: 'na' }[r.resposta] || 'na', 15));
         const pend = pends?.find((p) => p.resposta_id === r.id);
         return h('div', { class: 'linha-resp' },
-          h('span', { class: 'marca' }, marca),
+          marca,
           h('div', { class: 'txt' },
             h('div', null, r.texto_pergunta_copia, r.critico_copia ? h('span', { class: 'suave pequeno' }, ' (crítico)') : null),
             r.valor_numerico !== null ? h('b', null, `${numBR(r.valor_numerico, 2)} ${r.unidade_copia || ''}`) : null,
