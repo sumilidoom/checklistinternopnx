@@ -1,5 +1,5 @@
 // Service worker: deixa o app abrir sem internet e recebe as notificações push.
-const VERSAO = 'ck-v1';
+const VERSAO = 'ck-v2';
 const ARQUIVOS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/config.js', 'js/supa.js', 'js/idb.js', 'js/ui.js', 'js/nota.js', 'js/media.js', 'js/estado.js', 'js/sync.js',
