@@ -65,7 +65,7 @@ Edite `web/js/config.js`:
 - Build command: *(vazio)*
 - Build output directory: **web**
 
-A cada `git push` na `main`, o Cloudflare publica a nova versão.
+A cada `git push` na `main`, o Cloudflare publica a nova versão. Ao mudar arquivos do app, troque o número de `VERSAO` em `web/sw.js`: é isso que faz os celulares baixarem a versão nova (o app recarrega sozinho, menos no meio de um checklist).
 
 ### 6. Primeiro usuário da gerência
 1. No Supabase, **Authentication > Users > Add user**, com e-mail e senha, marcando

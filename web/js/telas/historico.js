@@ -1,8 +1,8 @@
 // Histórico do setor e detalhe de um checklist enviado (somente leitura + comentários)
 import { sb, msgErro, urlsAssinadas } from '../supa.js';
-import { estado, ehGerencia, setorNome } from '../estado.js';
+import { estado, ehGerencia, setorNome, comMemoria } from '../estado.js';
 import { NOME_SEMAFORO } from '../nota.js';
-import { h, limpar, toast, verFoto, dataHora, dataBR, numBR } from '../ui.js';
+import { h, limpar, toast, verFoto, dataHora, dataBR, numBR, esqueleto } from '../ui.js';
 import { ic } from '../icones.js';
 
 const POR_PAGINA = 30;
@@ -22,7 +22,7 @@ async function lista(main, pagina = 0, acumulado = []) {
   limpar(main, h('h1', null, 'Histórico'), seletor, area);
 
   if (!navigator.onLine) return limpar(area, h('div', { class: 'vazio' }, 'O histórico precisa de internet.'));
-  limpar(area, h('p', { class: 'suave' }, 'Carregando…'));
+  if (!acumulado.length) limpar(area, esqueleto(76, 76, 76, 76));
 
   let q = sb.from('ck_execucoes')
     .select('id, data_ref, hora_aparelho, nota, semaforo, qtd_ok, qtd_problema, qtd_na, dentro_janela, setor_id, checklist:ck_checklists(nome), usuario:ck_perfis(nome)')
@@ -30,34 +30,44 @@ async function lista(main, pagina = 0, acumulado = []) {
     .range(pagina * POR_PAGINA, pagina * POR_PAGINA + POR_PAGINA - 1);
   const setor = ehGerencia() ? filtro.setor : estado.perfil.setor_id;
   if (setor) q = q.eq('setor_id', setor);
-  const { data, error } = await q;
-  if (error) return limpar(area, h('div', { class: 'erro-msg' }, msgErro(error)));
-  const todos = acumulado.concat(data);
-
-  limpar(area,
-    todos.length ? todos.map((e) => h('a', { class: `item-ck ${e.semaforo === 'vermelho' ? 'atrasado' : e.semaforo === 'amarelo' ? 'fila' : 'feito'}`, href: `#/execucao/${e.id}` },
-      h('div', { class: 'corpo' },
-        h('div', { class: 'nome' }, e.checklist?.nome, ehGerencia() ? h('span', { class: 'suave' }, ` (${setorNome(e.setor_id)})`) : null),
-        h('div', { class: 'detalhe' }, `${dataHora(e.hora_aparelho)}, ${e.usuario?.nome || ''}`),
-        h('div', { class: 'detalhe' }, `${e.qtd_ok} OK, ${e.qtd_problema} com problema${e.qtd_na ? `, ${e.qtd_na} não usados` : ''}${e.dentro_janela ? '' : ', fora do horário'}`)),
-      e.nota !== null ? h('span', { class: `semaforo ${e.semaforo}` }, numBR(e.nota)) : null))
-      : h('div', { class: 'vazio' }, 'Nenhum checklist enviado ainda.'),
-    data.length === POR_PAGINA ? h('button', { class: 'btn sec cheio', onclick: () => lista(main, pagina + 1, todos) }, 'Carregar mais') : null);
+  const desenhar = (data) => {
+    const todos = acumulado.concat(data);
+    limpar(area,
+      todos.length ? todos.map((e) => h('a', { class: `item-ck ${e.semaforo === 'vermelho' ? 'atrasado' : e.semaforo === 'amarelo' ? 'fila' : 'feito'}`, href: `#/execucao/${e.id}` },
+        h('div', { class: 'corpo' },
+          h('div', { class: 'nome' }, e.checklist?.nome, ehGerencia() ? h('span', { class: 'suave' }, ` (${setorNome(e.setor_id)})`) : null),
+          h('div', { class: 'detalhe' }, `${dataHora(e.hora_aparelho)}, ${e.usuario?.nome || ''}`),
+          h('div', { class: 'detalhe' }, `${e.qtd_ok} OK, ${e.qtd_problema} com problema${e.qtd_na ? `, ${e.qtd_na} não usados` : ''}${e.dentro_janela ? '' : ', fora do horário'}`)),
+        e.nota !== null ? h('span', { class: `semaforo ${e.semaforo}` }, numBR(e.nota)) : null))
+        : h('div', { class: 'vazio' }, 'Nenhum checklist enviado ainda.'),
+      data.length === POR_PAGINA ? h('button', { class: 'btn sec cheio', onclick: () => lista(main, pagina + 1, todos) }, 'Carregar mais') : null);
+  };
+  const buscar = async () => {
+    const { data, error } = await q;
+    if (error) throw error;
+    return data;
+  };
+  try {
+    if (pagina === 0) await comMemoria(`hist:${setor || 'todos'}`, buscar, desenhar);
+    else desenhar(await buscar());
+  } catch (e) {
+    limpar(area, h('div', { class: 'erro-msg' }, msgErro(e)));
+  }
 }
 
 async function detalhe(main, id) {
   if (!navigator.onLine) return limpar(main, h('a', { class: 'voltar-link', href: '#/historico' }, ic('voltar', 16), 'Histórico'), h('div', { class: 'vazio' }, 'Precisa de internet para abrir o checklist.'));
-  limpar(main, h('p', { class: 'suave' }, 'Carregando…'));
+  limpar(main, esqueleto(18, 40, 220, 300));
 
-  const [{ data: e, error }, { data: respostas }, { data: comentarios }] = await Promise.all([
+  const [{ data: e, error }, { data: respostas }, { data: comentarios }, { data: pends }] = await Promise.all([
     sb.from('ck_execucoes').select('*, checklist:ck_checklists(nome), usuario:ck_perfis(nome)').eq('id', id).maybeSingle(),
     sb.from('ck_respostas').select('*, fotos:ck_fotos(tipo, url)').eq('execucao_id', id).order('ordem_copia'),
     sb.from('ck_comentarios').select('id, texto, criado_em, usuario:ck_perfis(nome)').eq('execucao_id', id).order('criado_em'),
+    sb.from('ck_pendencias').select('id, resposta_id, status, setor_responsavel').eq('execucao_id', id),
   ]);
   if (error) throw error;
   if (!e) return limpar(main, h('a', { class: 'voltar-link', href: '#/historico' }, ic('voltar', 16), 'Histórico'), h('div', { class: 'vazio' }, 'Checklist não encontrado.'));
 
-  const { data: pends } = await sb.from('ck_pendencias').select('id, resposta_id, status, setor_responsavel').eq('execucao_id', id);
   const caminhos = (respostas || []).flatMap((r) => [...(r.fotos || []).map((f) => f.url), r.audio_url]);
   const urls = await urlsAssinadas(caminhos);
   const caixa = h('textarea', { placeholder: 'Escreva um comentário' });

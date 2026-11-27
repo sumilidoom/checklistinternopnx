@@ -1,18 +1,35 @@
-// Service worker: deixa o app abrir sem internet e recebe as notificações push.
-const VERSAO = 'ck-v3';
+// Service worker: abre o app na hora (mesmo sem internet) e recebe as notificações push.
+// Ao publicar uma versão nova, troque o número de VERSAO.
+const VERSAO = 'ck-v5';
 const ARQUIVOS = [
-  './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/config.js', 'js/supa.js', 'js/idb.js', 'js/ui.js', 'js/nota.js', 'js/media.js', 'js/estado.js', 'js/sync.js',
+  './', 'manifest.webmanifest', 'css/app.css',
+  'js/app.js', 'js/config.js', 'js/supa.js', 'js/idb.js', 'js/ui.js', 'js/nota.js', 'js/media.js', 'js/estado.js', 'js/sync.js', 'js/icones.js',
   'js/telas/inicio.js', 'js/telas/preencher.js', 'js/telas/pendencias.js', 'js/telas/historico.js', 'js/telas/alertas.js',
   'js/telas/painel.js', 'js/telas/relatorios.js', 'js/telas/admin.js',
-  'vendor/supabase.js', 'icons/icon-192.png', 'icons/icon-512.png',
-  'js/icones.js', 'img/trigo.png', 'img/pannemix.png',
+  'vendor/supabase.js', 'vendor/591.supabase.js', 'img/trigo.png', 'img/pannemix.png', 'icons/icon-192.png', 'icons/icon-512.png',
   'fonts/hanken-grotesk-latin-400-normal.woff2', 'fonts/hanken-grotesk-latin-500-normal.woff2', 'fonts/hanken-grotesk-latin-600-normal.woff2',
   'fonts/hanken-grotesk-latin-700-normal.woff2', 'fonts/hanken-grotesk-latin-800-normal.woff2',
 ];
 
+// O Cloudflare redireciona /index.html para /. Resposta redirecionada não pode ser usada
+// para abrir a página (o navegador mostra erro), então guardamos sempre uma cópia "limpa".
+async function limpa(resp) {
+  if (!resp || !resp.redirected) return resp;
+  const corpo = await resp.blob();
+  return new Response(corpo, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+}
+
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(ARQUIVOS)).then(() => self.skipWaiting()));
+  e.waitUntil((async () => {
+    const c = await caches.open(VERSAO);
+    await Promise.all(ARQUIVOS.map(async (u) => {
+      try {
+        const r = await fetch(new Request(u, { cache: 'reload' }));
+        if (r.ok) await c.put(u, await limpa(r));
+      } catch { /* arquivo some a próxima vez */ }
+    }));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (e) => {
@@ -25,16 +42,38 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return; // Supabase: sempre direto
 
-  if (url.origin !== self.location.origin) return; // Supabase e outros: sempre direto
+  // Página: tenta a rede por até 2,5 s (pega versão nova); sem resposta, usa a cópia guardada
+  if (req.mode === 'navigate') {
+    e.respondWith((async () => {
+      const c = await caches.open(VERSAO);
+      const rede = fetch(req).then(async (r) => {
+        const ok = await limpa(r);
+        if (ok && ok.ok) c.put('./', ok.clone());
+        return ok;
+      });
+      rede.catch(() => {});
+      const guardada = await c.match('./');
+      if (!guardada) return rede.catch(() => new Response('Sem internet', { status: 503 }));
+      const prazo = new Promise((ok) => setTimeout(() => ok(null), 2500));
+      try { return (await Promise.race([rede, prazo])) || guardada; } catch { return guardada; }
+    })());
+    return;
+  }
 
-  // arquivos do app: responde do cache na hora e atualiza em segundo plano
-  e.respondWith(caches.open(VERSAO).then(async (c) => {
-    const chave = req.mode === 'navigate' ? 'index.html' : req;
-    const salvo = await c.match(chave, { ignoreSearch: true });
-    const rede = fetch(req).then((r) => { if (r.ok && r.type === 'basic') c.put(chave, r.clone()); return r; }).catch(() => null);
-    return salvo || (await rede) || new Response('Sem internet', { status: 503 });
-  }));
+  // Arquivos do app: responde do cache na hora e atualiza em segundo plano
+  e.respondWith((async () => {
+    const c = await caches.open(VERSAO);
+    const salvo = await c.match(req, { ignoreSearch: true });
+    const rede = fetch(req).then(async (r) => {
+      const ok = await limpa(r);
+      if (ok && ok.ok && ok.type === 'basic') c.put(req, ok.clone());
+      return ok;
+    }).catch(() => null);
+    if (salvo) { e.waitUntil(rede); return salvo; }
+    return (await rede) || new Response('', { status: 504 });
+  })());
 });
 
 // ---------------- notificações ----------------
@@ -42,12 +81,8 @@ self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'Checklist Pannemix', body: e.data && e.data.text() }; }
   e.waitUntil(self.registration.showNotification(d.title || 'Checklist Pannemix', {
-    body: d.body || '',
-    icon: 'icons/icon-192.png',
-    badge: 'icons/icon-192.png',
-    tag: d.tag,
-    renotify: true,
-    requireInteraction: !!d.urgente,
+    body: d.body || '', icon: 'icons/icon-192.png', badge: 'icons/icon-192.png',
+    tag: d.tag, renotify: true, requireInteraction: !!d.urgente,
     vibrate: d.urgente ? [300, 100, 300, 100, 300] : [200],
     data: { url: d.url || './#/alertas' },
   }));

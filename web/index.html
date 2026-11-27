@@ -11,13 +11,31 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="preload" href="fonts/hanken-grotesk-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/app.css">
+  <link rel="modulepreload" href="js/app.js">
+  <link rel="modulepreload" href="js/config.js">
+  <link rel="modulepreload" href="js/supa.js">
+  <link rel="modulepreload" href="js/idb.js">
+  <link rel="modulepreload" href="js/ui.js">
+  <link rel="modulepreload" href="js/nota.js">
+  <link rel="modulepreload" href="js/media.js">
+  <link rel="modulepreload" href="js/estado.js">
+  <link rel="modulepreload" href="js/sync.js">
+  <link rel="modulepreload" href="js/icones.js">
+  <link rel="modulepreload" href="js/telas/inicio.js">
+  <link rel="modulepreload" href="js/telas/preencher.js">
+  <link rel="modulepreload" href="js/telas/pendencias.js">
+  <link rel="modulepreload" href="js/telas/historico.js">
+  <link rel="modulepreload" href="js/telas/alertas.js">
+  <link rel="modulepreload" href="js/telas/painel.js">
+  <link rel="modulepreload" href="js/telas/relatorios.js">
+  <link rel="modulepreload" href="js/telas/admin.js">
 </head>
 <body>
   <div id="app" aria-live="polite">
     <div class="carregando">Abrindo o checklist…</div>
   </div>
   <div id="toast" role="status"></div>
-  <script src="vendor/supabase.js"></script>
+  <script src="vendor/supabase.js" defer></script>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

@@ -52,7 +52,8 @@ function loja(nome) {
 export const rascunhos = loja('rascunhos');
 export const fila = loja('fila');
 
+// ao sair: apaga dados e memória do usuário (a fila de envio fica, para não perder checklist)
 export async function limparTudo() {
-  await kv.del('base');
+  await tx('kv', 'readwrite', (s) => { s.clear(); });
   await rascunhos.limpar();
 }

@@ -79,11 +79,16 @@ async function rotear() {
   atualizarNaoLidos();
 }
 
-async function rodar(tela, el, params) {
+async function rodar(tela, el, params, tentativa = 1) {
   try {
     await tela.render(el, params);
   } catch (e) {
     console.error(e);
+    // falha passageira de rede (comum logo ao abrir): tenta de novo antes de mostrar erro
+    if (tentativa < 3 && /fetch|network|Load failed|JWT|timeout/i.test(e?.message || '')) {
+      await new Promise((ok) => setTimeout(ok, 700 * tentativa));
+      return rodar(tela, el, params, tentativa + 1);
+    }
     limpar(el, h('div', { class: 'erro-msg' }, msgErro(e)),
       h('button', { class: 'btn sec', onclick: () => rotear() }, 'Tentar de novo'));
   }
@@ -257,7 +262,15 @@ export async function pushAtivo() {
 // ---------------------------------------------------------------- início
 async function iniciar() {
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
+    const jaControlado = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch((e) => console.warn('SW', e));
+    let recarregou = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!jaControlado || recarregou) return;
+      recarregou = true;
+      // versão nova publicada: recarrega, a não ser no meio de um checklist (as respostas ficam salvas)
+      if (!location.hash.startsWith('#/preencher')) location.reload();
+    });
   }
   qtdFila = (await fila.todos()).length;
 
@@ -275,8 +288,10 @@ async function iniciar() {
 }
 
 async function entrar() {
+  let tinhaCopia = false;
   try {
-    await carregarBase({ forcar: true });
+    // abre na hora com a cópia guardada no celular; só espera o servidor no primeiro acesso
+    tinhaCopia = await carregarBase();
   } catch (e) {
     return telaLogin(msgErro(e));
   }
@@ -290,6 +305,15 @@ async function entrar() {
   }
   await rotear();
   sincronizar();
+  if (tinhaCopia && navigator.onLine) carregarBase({ forcar: true }).catch(() => {});
 }
+
+// cadastro atualizado em segundo plano: confere se o usuário continua ativo
+window.addEventListener('ck-base-atualizada', async () => {
+  if (estado.sessao && (!estado.perfil || !estado.perfil.ativo)) {
+    await sb.auth.signOut();
+    telaLogin('Seu usuário foi desativado. Fale com a gerência.');
+  }
+});
 
 iniciar();

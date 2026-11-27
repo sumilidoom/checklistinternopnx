@@ -1,8 +1,8 @@
 // Pendências (ações corretivas)
 import { sb, msgErro, urlsAssinadas, enviarArquivo } from '../supa.js';
-import { estado, ehGerencia, setorNome } from '../estado.js';
+import { estado, ehGerencia, setorNome, comMemoria } from '../estado.js';
 import { tirarFoto, urlBlob } from '../media.js';
-import { h, limpar, toast, modal, verFoto, dataHora, uuid, STATUS_PEND } from '../ui.js';
+import { h, limpar, toast, modal, verFoto, dataHora, uuid, STATUS_PEND, esqueleto } from '../ui.js';
 import { cartaoPendencia } from './inicio.js';
 import { ic } from '../icones.js';
 
@@ -37,7 +37,7 @@ async function lista(main) {
   limpar(main, h('h1', null, 'Pendências'), abas, seletorSetor, chips, area);
 
   if (!navigator.onLine) return limpar(area, h('div', { class: 'vazio' }, 'As pendências precisam de internet. Assim que o sinal voltar, elas aparecem aqui.'));
-  limpar(area, h('p', { class: 'suave' }, 'Carregando…'));
+  limpar(area, esqueleto(64, 64, 64));
 
   let q = sb.from('ck_pendencias').select('id, titulo, status, prazo, critico, setor_origem, setor_responsavel, aberta_por, criado_em')
     .order('prazo', { ascending: true }).limit(150);
@@ -48,9 +48,15 @@ async function lista(main) {
   else if (filtro.status !== 'todas') q = q.eq('status', filtro.status);
   if (filtro.status === 'confirmada' || filtro.status === 'todas') q = q.order('criado_em', { ascending: false });
 
-  const { data, error } = await q;
-  if (error) return limpar(area, h('div', { class: 'erro-msg' }, msgErro(error)));
-  limpar(area, data.length ? data.map(cartaoPendencia) : h('div', { class: 'vazio' }, 'Nenhuma pendência aqui.'));
+  try {
+    await comMemoria(`pend:${filtro.aba}:${filtro.status}:${filtro.setor}`, async () => {
+      const { data, error } = await q;
+      if (error) throw error;
+      return data;
+    }, (data) => limpar(area, data.length ? data.map(cartaoPendencia) : h('div', { class: 'vazio' }, 'Nenhuma pendência aqui.')));
+  } catch (e) {
+    limpar(area, h('div', { class: 'erro-msg' }, msgErro(e)));
+  }
 }
 
 // ------------------------------------------------------------------ detalhe
@@ -58,16 +64,15 @@ async function detalhe(main, id) {
   if (!navigator.onLine) {
     return limpar(main, h('a', { class: 'voltar-link', href: '#/pendencias' }, ic('voltar', 16), 'Pendências'), h('div', { class: 'vazio' }, 'Precisa de internet para abrir a pendência.'));
   }
-  limpar(main, h('p', { class: 'suave' }, 'Carregando…'));
-  const [{ data: p, error }, { data: comentarios }] = await Promise.all([
+  limpar(main, esqueleto(18, 40, 260, 120));
+  const [{ data: p, error }, { data: comentarios }, { data: pessoas }] = await Promise.all([
     sb.from('ck_pendencias').select('*').eq('id', id).maybeSingle(),
     sb.from('ck_comentarios').select('id, texto, criado_em, usuario_id').eq('pendencia_id', id).order('criado_em'),
+    sb.from('ck_perfis').select('id, nome'),
   ]);
   if (error) throw error;
   if (!p) return limpar(main, h('a', { class: 'voltar-link', href: '#/pendencias' }, ic('voltar', 16), 'Pendências'), h('div', { class: 'vazio' }, 'Pendência não encontrada.'));
 
-  const ids = [p.aberta_por, p.resolvida_por, p.confirmada_por, ...(comentarios || []).map((c) => c.usuario_id)].filter(Boolean);
-  const { data: pessoas } = await sb.from('ck_perfis').select('id, nome').in('id', [...new Set(ids)]);
   const nome = (uid) => pessoas?.find((x) => x.id === uid)?.nome || '—';
   const urls = await urlsAssinadas([p.foto_antes_url, p.foto_depois_url, p.audio_url]);
 

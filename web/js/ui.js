@@ -116,3 +116,9 @@ export const NOMES_DIAS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 export const STATUS_PEND = {
   aberta: 'Aberta', em_andamento: 'Em andamento', resolvida: 'Resolvida', confirmada: 'Confirmada', reaberta: 'Reaberta',
 };
+
+// blocos cinza animados enquanto carrega (mesmo da tela de folha)
+export function esqueleto(...alturas) {
+  return h('div', { class: 'esq', 'aria-busy': 'true', 'aria-label': 'Carregando' },
+    (alturas.length ? alturas : [80, 80, 80]).map((a) => h('i', { style: { height: a + 'px' } })));
+}

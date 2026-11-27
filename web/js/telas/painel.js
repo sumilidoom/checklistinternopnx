@@ -1,7 +1,8 @@
 // Painel da Gerência
 import { sb, msgErro, urlsAssinadas } from '../supa.js';
-import { estado, setorNome } from '../estado.js';
+import { estado, setorNome, comMemoria } from '../estado.js';
 import { semaforo, NOME_SEMAFORO } from '../nota.js';
+import { esqueleto } from '../ui.js';
 import { h, limpar, verFoto, hojeISO, somarDias, inicioMes, dataBR, dataCurta, numBR } from '../ui.js';
 
 const CORES = ['#191919', '#CB6527', '#2F55A4', '#9A9A95', '#D9AD50', '#22744A'];
@@ -17,7 +18,8 @@ function datasDoPeriodo() {
 
 export async function render(main) {
   const [ini, fim] = datasDoPeriodo();
-  const corpo = h('div', null, h('p', { class: 'suave' }, 'Carregando…'));
+  const corpo = h('div', null, esqueleto(150, 320, 240));
+  const fotos = h('div');
 
   const campoIni = h('input', { type: 'date', value: ini, onchange: () => { periodo.tipo = 'livre'; periodo.ini = campoIni.value; render(main); } });
   const campoFim = h('input', { type: 'date', value: fim, onchange: () => { periodo.tipo = 'livre'; periodo.fim = campoFim.value; render(main); } });
@@ -32,9 +34,21 @@ export async function render(main) {
       h('label', { class: 'campo' }, h('span', null, 'Até'), campoFim)),
     corpo);
 
-  if (!navigator.onLine) return limpar(corpo, h('div', { class: 'vazio' }, 'O painel precisa de internet.'));
-  const { data: d, error } = await sb.rpc('ck_painel', { p_ini: ini, p_fim: fim });
-  if (error) return limpar(corpo, h('div', { class: 'erro-msg' }, msgErro(error)));
+  main.append(fotos);
+  limpar(fotos, galeria(ini, fim));
+  try {
+    const d = await comMemoria(`painel:${ini}:${fim}`, async () => {
+      const { data, error } = await sb.rpc('ck_painel', { p_ini: ini, p_fim: fim });
+      if (error) throw error;
+      return data;
+    }, (dados) => desenharPainel(corpo, dados, ini, fim));
+    if (!d) limpar(corpo, h('div', { class: 'vazio' }, 'O painel precisa de internet.'));
+  } catch (e) {
+    limpar(corpo, h('div', { class: 'erro-msg' }, msgErro(e)));
+  }
+}
+
+function desenharPainel(corpo, d, ini, fim) {
 
   const corSetor = Object.fromEntries(d.setores.map((s, i) => [s.id, CORES[i % CORES.length]]));
 
@@ -85,9 +99,7 @@ export async function render(main) {
         h('tbody', null, d.aderencia.map((a) => h('tr', null,
           h('td', null, a.setor), h('td', null, a.gestor), h('td', { class: 'num' }, a.esperados), h('td', { class: 'num' }, a.enviados),
           h('td', { class: 'num' }, a.no_horario),
-          h('td', { class: 'num' }, a.percentual === null ? '—' : h('span', { class: `semaforo ${semaforo(a.percentual)}` }, `${a.percentual}%`)))))))),
-
-    galeria(ini, fim));
+          h('td', { class: 'num' }, a.percentual === null ? '—' : h('span', { class: `semaforo ${semaforo(a.percentual)}` }, `${a.percentual}%`)))))))));
 }
 
 // gráfico de linhas em SVG (sem biblioteca)

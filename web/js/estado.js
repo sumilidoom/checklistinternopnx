@@ -1,5 +1,6 @@
 // Estado do app: perfil do usuário, setores, checklists e perguntas.
-// Tudo fica guardado no aparelho para abrir e preencher sem internet.
+// Fica guardado no aparelho: o app abre na hora com a cópia local e atualiza
+// em segundo plano (e funciona sem internet).
 import { sb } from './supa.js';
 import { kv } from './idb.js';
 
@@ -9,27 +10,44 @@ export const estado = {
   setores: [],
   checklists: [],   // cada um com .perguntas (só ativas, em ordem)
   online: navigator.onLine,
+  baseEm: 0,
 };
 
 export const ehGerencia = () => estado.perfil?.perfil === 'gerencia';
 export const setorNome = (id) => estado.setores.find((s) => s.id === id)?.nome || '—';
 export const checklist = (id) => estado.checklists.find((c) => c.id === id);
 
+const VALIDADE = 60_000; // depois de 1 min, atualiza em segundo plano
+let buscando = null;
+
+// carregarBase()               -> usa a cópia local na hora; atualiza em segundo plano se estiver velha
+// carregarBase({forcar:true})  -> espera os dados novos do servidor (usado depois de editar no Admin)
+// Retorna true quando já havia dados para mostrar.
 export async function carregarBase({ forcar = false } = {}) {
-  const guardado = await kv.get('base');
   const uid = estado.sessao?.user?.id;
-  if (guardado && guardado.uid === uid) Object.assign(estado, guardado.dados);
+  if (!uid) return false;
+  if (estado.perfil?.id !== uid) {
+    const g = await kv.get('base');
+    if (g && g.uid === uid) { Object.assign(estado, g.dados); estado.baseEm = g.em; }
+  }
+  const temDados = estado.perfil?.id === uid;
+  if (!navigator.onLine) return temDados;
+  if (forcar || !temDados) { await buscarBase(uid); return temDados; }
+  if (Date.now() - estado.baseEm > VALIDADE) buscarBase(uid).catch(() => {});
+  return true;
+}
 
-  if (!navigator.onLine && guardado) return;
-  if (!forcar && guardado && guardado.uid === uid && Date.now() - guardado.em < 60_000) return;
-
-  try {
+function buscarBase(uid) {
+  if (buscando) return buscando;
+  buscando = (async () => {
     const [perfil, setores, cks] = await Promise.all([
       sb.from('ck_perfis').select('*').eq('id', uid).maybeSingle(),
       sb.from('ck_setores').select('*').order('nome'),
       sb.from('ck_checklists').select('*, perguntas:ck_perguntas(*)').eq('ativo', true).order('ordem'),
     ]);
     if (perfil.error) throw perfil.error;
+    if (setores.error) throw setores.error;
+    if (cks.error) throw cks.error;
     const dados = {
       perfil: perfil.data,
       setores: setores.data || [],
@@ -39,8 +57,29 @@ export async function carregarBase({ forcar = false } = {}) {
       })),
     };
     Object.assign(estado, dados);
-    await kv.set('base', { uid, em: Date.now(), dados });
+    estado.baseEm = Date.now();
+    await kv.set('base', { uid, em: estado.baseEm, dados });
+    window.dispatchEvent(new Event('ck-base-atualizada'));
+  })().finally(() => { buscando = null; });
+  return buscando;
+}
+
+// Memória das telas: mostra na hora o último resultado e atualiza por trás
+const memoria = new Map();
+export async function comMemoria(chaveBase, buscar, desenhar) {
+  const chave = (estado.sessao?.user?.id || '') + ':' + chaveBase;
+  const antes = memoria.get(chave) ?? await kv.get('m:' + chave);
+  if (antes !== undefined && antes !== null) desenhar(antes, true);
+  if (!navigator.onLine) return antes;
+  try {
+    const novo = await buscar();
+    const mudou = JSON.stringify(novo) !== JSON.stringify(antes);
+    memoria.set(chave, novo);
+    kv.set('m:' + chave, novo).catch(() => {});
+    if (mudou || antes === undefined || antes === null) desenhar(novo, false);
+    return novo;
   } catch (e) {
-    if (!guardado) throw e;
+    if (antes === undefined || antes === null) throw e;
+    return antes;
   }
 }

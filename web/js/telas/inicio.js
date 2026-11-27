@@ -1,30 +1,50 @@
 // Tela inicial: checklists de hoje e pendências do setor
 import { sb, msgErro } from '../supa.js';
 import { estado, carregarBase, ehGerencia, setorNome } from '../estado.js';
+import { esqueleto } from '../ui.js';
 import { kv, rascunhos } from '../idb.js';
 import { itensFila, tentarDeNovo, descartar } from '../sync.js';
 import { ic } from '../icones.js';
 import { h, limpar, agoraLocal, minutos, hhmm, inicioSemana, inicioMes, dataHora, confirmar, toast, NOMES_DIAS } from '../ui.js';
+
+let avisouOffline = false;
 
 export function inicioPeriodo(ck, hoje) {
   return ck.frequencia === 'diario' ? hoje : ck.frequencia === 'semanal' ? inicioSemana(hoje) : inicioMes(hoje);
 }
 
 export async function render(main) {
-  limpar(main, h('p', { class: 'suave' }, 'Carregando…'));
-  await carregarBase().catch(() => {});
+  carregarBase().catch(() => {});
+  const hoje = agoraLocal().iso;
+  const meus = ehGerencia() ? estado.checklists : estado.checklists.filter((c) => c.setor_id === estado.perfil.setor_id);
+  const chavePend = 'pend_setor_' + estado.perfil.setor_id;
+
+  // 1) mostra na hora o que está guardado no celular
+  let execs = await kv.get('execs_mes');
+  let pend = ehGerencia() ? [] : await kv.get(chavePend);
+  if (execs) await desenhar(main, execs, pend ?? null);
+  else limpar(main, esqueleto(36, 18, 76, 76, 76));
+  if (!navigator.onLine) { if (!execs) await desenhar(main, [], pend ?? null); return; }
+
+  // 2) busca o atual (as duas consultas juntas) e redesenha só se mudou
+  const [e2, p2] = await Promise.all([
+    meus.length ? sb.from('ck_execucoes').select('id, checklist_id, data_ref, nota, semaforo, enviado_em')
+      .gte('data_ref', [inicioSemana(hoje), inicioMes(hoje)].sort()[0])
+      .in('checklist_id', meus.map((c) => c.id)).order('enviado_em', { ascending: false })
+      .then((r) => r.data) : Promise.resolve([]),
+    ehGerencia() ? Promise.resolve([]) : carregarPendenciasSetor().catch(() => null),
+  ]);
+  const novosExecs = e2 || execs || [];
+  if (e2) kv.set('execs_mes', e2).catch(() => {});
+  if (!execs || JSON.stringify(novosExecs) !== JSON.stringify(execs) || JSON.stringify(p2) !== JSON.stringify(pend)) {
+    await desenhar(main, novosExecs, p2 ?? pend ?? null);
+  }
+}
+
+async function desenhar(main, execs, pendLista) {
   const agora = agoraLocal();
   const hoje = agora.iso;
   const meus = ehGerencia() ? estado.checklists : estado.checklists.filter((c) => c.setor_id === estado.perfil.setor_id);
-
-  // execuções do mês (guardadas para quando estiver sem internet)
-  let execs = (await kv.get('execs_mes')) || [];
-  if (navigator.onLine && meus.length) {
-    const { data } = await sb.from('ck_execucoes').select('id, checklist_id, data_ref, nota, semaforo, enviado_em')
-      .gte('data_ref', [inicioSemana(hoje), inicioMes(hoje)].sort()[0])
-      .in('checklist_id', meus.map((c) => c.id)).order('enviado_em', { ascending: false });
-    if (data) { execs = data; await kv.set('execs_mes', data); }
-  }
   const fila = await itensFila();
   const rasc = Object.fromEntries((await rascunhos.todos()).map((r) => [r.checklist_id, r]));
 
@@ -100,16 +120,16 @@ export async function render(main) {
 
   // pendências do setor
   if (!ehGerencia()) {
-    const area = h('div', { class: 'lista' }, h('p', { class: 'suave' }, 'Carregando…'));
-    conteudo.push(h('div', { class: 'secao-titulo' }, h('h2', null, 'Pendências para o seu setor'), h('a', { href: '#/pendencias' }, 'Ver todas')), area);
-    carregarPendenciasSetor().then((lista) => {
-      if (lista === null) return limpar(area, h('div', { class: 'vazio' }, 'Sem internet: as pendências aparecem quando o sinal voltar.'));
-      limpar(area, lista.length ? lista.slice(0, 5).map(cartaoPendencia) : h('div', { class: 'vazio' }, 'Nenhuma pendência aberta para o seu setor.'));
-    }).catch((e) => limpar(area, h('div', { class: 'erro-msg' }, msgErro(e))));
+    conteudo.push(h('div', { class: 'secao-titulo' }, h('h2', null, 'Pendências para o seu setor'), h('a', { href: '#/pendencias' }, 'Ver todas')));
+    if (pendLista === null) {
+      conteudo.push(navigator.onLine ? esqueleto(64, 64) : h('div', { class: 'vazio' }, 'Sem internet: as pendências aparecem quando o sinal voltar.'));
+    } else {
+      conteudo.push(h('div', { class: 'lista' }, pendLista.length ? pendLista.slice(0, 5).map(cartaoPendencia) : h('div', { class: 'vazio' }, 'Nenhuma pendência aberta para o seu setor.')));
+    }
   }
 
   limpar(main, conteudo);
-  if (!navigator.onLine) toast('Sem internet. Você pode preencher normalmente: o envio acontece quando o sinal voltar.', 4500);
+  if (!navigator.onLine && !avisouOffline) { avisouOffline = true; toast('Sem internet. Você pode preencher normalmente: o envio acontece quando o sinal voltar.', 4500); }
 }
 
 // pendências abertas para o setor do usuário (cache para usar sem internet)
