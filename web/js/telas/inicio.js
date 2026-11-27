@@ -1,0 +1,134 @@
+// Tela inicial: checklists de hoje e pendências do setor
+import { sb, msgErro } from '../supa.js';
+import { estado, carregarBase, ehGerencia, setorNome } from '../estado.js';
+import { kv, rascunhos } from '../idb.js';
+import { itensFila, tentarDeNovo, descartar } from '../sync.js';
+import { h, limpar, agoraLocal, minutos, hhmm, inicioSemana, inicioMes, dataHora, confirmar, toast, NOMES_DIAS } from '../ui.js';
+
+export function inicioPeriodo(ck, hoje) {
+  return ck.frequencia === 'diario' ? hoje : ck.frequencia === 'semanal' ? inicioSemana(hoje) : inicioMes(hoje);
+}
+
+export async function render(main) {
+  limpar(main, h('p', { class: 'suave' }, 'Carregando…'));
+  await carregarBase().catch(() => {});
+  const agora = agoraLocal();
+  const hoje = agora.iso;
+  const meus = ehGerencia() ? estado.checklists : estado.checklists.filter((c) => c.setor_id === estado.perfil.setor_id);
+
+  // execuções do mês (guardadas para quando estiver sem internet)
+  let execs = (await kv.get('execs_mes')) || [];
+  if (navigator.onLine && meus.length) {
+    const { data } = await sb.from('ck_execucoes').select('id, checklist_id, data_ref, nota, semaforo, enviado_em')
+      .gte('data_ref', [inicioSemana(hoje), inicioMes(hoje)].sort()[0])
+      .in('checklist_id', meus.map((c) => c.id)).order('enviado_em', { ascending: false });
+    if (data) { execs = data; await kv.set('execs_mes', data); }
+  }
+  const fila = await itensFila();
+  const rasc = Object.fromEntries((await rascunhos.todos()).map((r) => [r.checklist_id, r]));
+
+  const status = (ck) => {
+    const ini = inicioPeriodo(ck, hoje);
+    const naFila = fila.find((f) => f.payload.checklist_id === ck.id && f.data_ref >= ini);
+    if (naFila) return { tipo: naFila.erro ? 'atrasado' : 'fila', texto: naFila.erro ? 'Não enviado' : 'Esperando internet' };
+    const ex = execs.find((e) => e.checklist_id === ck.id && e.data_ref >= ini);
+    if (ex) return { tipo: 'feito', texto: 'Feito', exec: ex };
+    if (!ck.dias_semana.includes(agora.dow)) return { tipo: 'outro' };
+    if (agora.minutos > minutos(ck.janela_fim)) return { tipo: 'atrasado', texto: 'Atrasado' };
+    return { tipo: 'pendente', texto: 'A fazer' };
+  };
+
+  const item = (ck, st) => {
+    const r = rasc[ck.id];
+    const qtdResp = r ? Object.keys(r.respostas || {}).length : 0;
+    let detalhe = `${ck.perguntas.length} perguntas, das ${hhmm(ck.janela_inicio)} às ${hhmm(ck.janela_fim)}`;
+    if (st.tipo === 'feito') detalhe = st.exec.nota === null ? 'Enviado' : `Enviado, nota ${String(st.exec.nota).replace('.', ',')}`;
+    if (st.tipo === 'outro') detalhe = `${ck.frequencia === 'diario' ? 'Diário' : ck.frequencia === 'semanal' ? 'Semanal' : 'Mensal'}: ${ck.dias_semana.map((d) => NOMES_DIAS[d]).join(', ')}`;
+    if (r && st.tipo !== 'feito') detalhe = `Continuar: ${qtdResp} de ${ck.perguntas.length} respondidas`;
+    const href = st.tipo === 'feito' ? `#/execucao/${st.exec.id}` : st.tipo === 'fila' ? null : `#/preencher/${ck.id}`;
+    return h(href ? 'a' : 'div', { class: `item-ck ${st.tipo === 'outro' ? '' : st.tipo}`, href },
+      h('div', { class: 'corpo' },
+        h('div', { class: 'nome' }, ck.nome, ehGerencia() ? h('span', { class: 'suave' }, ` (${setorNome(ck.setor_id)})`) : null),
+        h('div', { class: 'detalhe' }, detalhe)),
+      st.texto ? h('span', { class: `etiqueta ${st.tipo}` }, st.texto) : null,
+      st.tipo === 'feito' && st.exec.semaforo ? h('span', { class: `semaforo ${st.exec.semaforo}`, 'aria-label': 'semáforo' }) : null);
+  };
+
+  const comStatus = meus.map((ck) => ({ ck, st: status(ck) }));
+  const deHoje = comStatus.filter((x) => x.st.tipo !== 'outro');
+  const outros = comStatus.filter((x) => x.st.tipo === 'outro');
+  const ordem = { atrasado: 0, pendente: 1, fila: 2, feito: 3 };
+  deHoje.sort((a, b) => ordem[a.st.tipo] - ordem[b.st.tipo]);
+  const feitos = deHoje.filter((x) => x.st.tipo === 'feito').length;
+
+  const conteudo = [
+    h('h1', null, ehGerencia() ? 'Checklists de hoje' : `Hoje, ${setorNome(estado.perfil.setor_id)}`),
+    h('p', { class: 'suave' }, deHoje.length ? `${feitos} de ${deHoje.length} feitos.` : 'Nenhum checklist marcado para hoje.'),
+  ];
+
+  // envios com erro de regra
+  const comErro = fila.filter((f) => f.erro);
+  if (comErro.length) {
+    conteudo.push(h('div', { class: 'bloco' },
+      h('h2', null, 'Checklist que não foi aceito'),
+      comErro.map((f) => h('div', null,
+        h('p', null, h('b', null, f.nome), ` (${dataHora(f.payload.hora_aparelho)})`),
+        h('div', { class: 'erro-msg' }, f.erro),
+        h('div', { class: 'acoes' },
+          h('button', { class: 'btn sec', onclick: async () => { await tentarDeNovo(f.id); render(main); } }, 'Tentar de novo'),
+          h('button', { class: 'btn perigo', onclick: async () => {
+            if (await confirmar('Apagar este checklist?', 'As respostas e fotos dele serão perdidas.', 'Apagar', true)) { await descartar(f.id); render(main); }
+          } }, 'Apagar'))))));
+  }
+
+  if (ehGerencia()) {
+    const porSetor = {};
+    deHoje.forEach((x) => { (porSetor[x.ck.setor_id] ||= []).push(x); });
+    conteudo.push(h('div', { class: 'lista' }, Object.entries(porSetor).map(([sid, xs]) => [
+      h('h3', { style: { margin: '.8rem 0 0' } }, setorNome(sid)), xs.map((x) => item(x.ck, x.st))])));
+  } else {
+    conteudo.push(h('div', { class: 'lista' }, deHoje.length ? deHoje.map((x) => item(x.ck, x.st)) : h('div', { class: 'vazio' }, 'Nada para hoje. Bom trabalho.')));
+  }
+
+  if (outros.length) {
+    conteudo.push(h('details', { style: { marginTop: '1rem' } },
+      h('summary', { class: 'suave', style: { cursor: 'pointer', padding: '.5rem 0' } }, `Outros checklists (${outros.length})`),
+      h('div', { class: 'lista' }, outros.map((x) => item(x.ck, x.st)))));
+  }
+
+  // pendências do setor
+  if (!ehGerencia()) {
+    const area = h('div', { class: 'lista' }, h('p', { class: 'suave' }, 'Carregando…'));
+    conteudo.push(h('div', { class: 'secao-titulo' }, h('h2', null, 'Pendências para o seu setor'), h('a', { href: '#/pendencias' }, 'Ver todas')), area);
+    carregarPendenciasSetor().then((lista) => {
+      if (lista === null) return limpar(area, h('div', { class: 'vazio' }, 'Sem internet: as pendências aparecem quando o sinal voltar.'));
+      limpar(area, lista.length ? lista.slice(0, 5).map(cartaoPendencia) : h('div', { class: 'vazio' }, 'Nenhuma pendência aberta para o seu setor.'));
+    }).catch((e) => limpar(area, h('div', { class: 'erro-msg' }, msgErro(e))));
+  }
+
+  limpar(main, conteudo);
+  if (!navigator.onLine) toast('Sem internet. Você pode preencher normalmente: o envio acontece quando o sinal voltar.', 4500);
+}
+
+// pendências abertas para o setor do usuário (cache para usar sem internet)
+export async function carregarPendenciasSetor(setorId = estado.perfil?.setor_id) {
+  const chave = 'pend_setor_' + setorId;
+  if (!navigator.onLine) return (await kv.get(chave)) || null;
+  const { data, error } = await sb.from('ck_pendencias')
+    .select('id, titulo, status, prazo, critico, setor_origem, setor_responsavel')
+    .eq('setor_responsavel', setorId).in('status', ['aberta', 'em_andamento', 'reaberta']).order('prazo');
+  if (error) throw error;
+  await kv.set(chave, data);
+  return data;
+}
+
+export function cartaoPendencia(p) {
+  const vencida = ['aberta', 'em_andamento', 'reaberta'].includes(p.status) && new Date(p.prazo) < new Date();
+  return h('a', { class: `pend ${vencida ? 'vencida' : p.status}`, href: `#/pendencias/${p.id}` },
+    h('div', { class: 'titulo' }, p.titulo),
+    h('div', { class: 'meta' },
+      h('span', null, `De ${setorNome(p.setor_origem)} para ${setorNome(p.setor_responsavel)}`),
+      h('span', { style: vencida ? { color: 'var(--problema)', fontWeight: 700 } : null }, `${vencida ? 'Venceu' : 'Prazo'}: ${dataHora(p.prazo)}`),
+      p.critico ? h('span', { class: 'etiqueta atrasado' }, 'Crítico') : null,
+      h('span', { class: 'etiqueta neutra' }, { aberta: 'Aberta', em_andamento: 'Em andamento', resolvida: 'Resolvida', confirmada: 'Confirmada', reaberta: 'Reaberta' }[p.status])));
+}

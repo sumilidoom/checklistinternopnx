@@ -1,0 +1,447 @@
+// Preenchimento do checklist: uma pergunta por tela.
+// Tudo fica salvo no celular a cada toque (rascunho), inclusive fotos e áudio.
+import { estado, carregarBase, checklist, setorNome } from '../estado.js';
+import { rascunhos } from '../idb.js';
+import { enfileirar, sincronizar } from '../sync.js';
+import { urlAssinada } from '../supa.js';
+import { tirarFoto, novoGravador, urlBlob } from '../media.js';
+import { calcularNota, respostaEfetiva, dentroPadrao, NOME_SEMAFORO } from '../nota.js';
+import { h, limpar, toast, modal, verFoto, uuid, hojeISO } from '../ui.js';
+import { carregarPendenciasSetor } from './inicio.js';
+
+let ck, r, raiz, gravador, timerGravacao;
+
+export async function render(el, [checklistId]) {
+  raiz = el;
+  await carregarBase().catch(() => {});
+  ck = checklist(checklistId);
+  if (!ck) {
+    limpar(el, h('main', null, h('div', { class: 'erro-msg' }, 'Checklist não encontrado neste celular. Abra o app com internet uma vez para baixar os checklists.'),
+      h('a', { class: 'btn sec', href: '#/inicio' }, 'Voltar ao início')));
+    return;
+  }
+  r = await rascunhos.get(ck.id);
+  if (!r) {
+    r = { checklist_id: ck.id, id: uuid(), setor_id: ck.setor_id, versao: ck.versao, criado_em: new Date().toISOString(), idx: 0, respostas: {} };
+    await salvar();
+  }
+  // perguntas que saíram do checklist depois que o rascunho começou
+  const ids = new Set(ck.perguntas.map((p) => p.id));
+  Object.keys(r.respostas).forEach((k) => { if (!ids.has(k)) delete r.respostas[k]; });
+  r.idx = Math.min(r.idx || 0, ck.perguntas.length);
+  desenhar();
+}
+
+const salvar = () => rascunhos.put(r);
+const perguntas = () => ck.perguntas;
+const resp = (p) => (r.respostas[p.id] ||= { fotos: { problema: [], depois: [], evidencia: [] } });
+
+// ------------------------------------------------------------------ regras
+function falta(p) {
+  const x = r.respostas[p.id];
+  if (!x) return p.tipo === 'informativo' ? 'Digite o número' : p.tipo === 'numero' ? 'Digite o número' : 'Escolha uma resposta';
+  if (p.tipo === 'informativo') return (x.valor_numerico === '' || x.valor_numerico == null) ? 'Digite o número' : null;
+  const e = respostaEfetiva(p, x);
+  if (e === null) return p.tipo === 'numero' ? 'Digite o número' : 'Escolha uma resposta';
+  if (e === 'na') return null;
+  if (e === 'ok') return (p.foto_obrigatoria === 'sempre' && !x.fotos.evidencia.length) ? 'Falta a foto' : null;
+  if (!x.descricao?.trim() && !x.audio) return 'Conte o que aconteceu';
+  if (!x.fotos.problema.length) return 'Falta a foto do problema';
+  if (x.resolvido_na_hora === undefined || x.resolvido_na_hora === null) return 'Diga se conseguiu resolver';
+  if (x.resolvido_na_hora && !x.fotos.depois.length) return 'Falta a foto de como ficou';
+  if (!x.resolvido_na_hora && !x.setor_responsavel) return 'Escolha quem precisa resolver';
+  return null;
+}
+const completa = (p) => !falta(p);
+const primeiraIncompleta = () => { const i = perguntas().findIndex((p) => !completa(p)); return i < 0 ? perguntas().length : i; };
+
+// ------------------------------------------------------------------ desenho
+function desenhar() {
+  const total = perguntas().length;
+  const noResumo = r.idx >= total;
+  const p = perguntas()[r.idx];
+
+  const corpo = h('div', { class: 'preencher' },
+    topo(total, noResumo),
+    noResumo ? telaResumo() : telaPergunta(p));
+  limpar(raiz, corpo, rodape(p, noResumo));
+  window.scrollTo(0, 0);
+  const t = raiz.querySelector('.pergunta .texto, h1');
+  t && t.focus({ preventScroll: true });
+}
+
+function topo(total, noResumo) {
+  const limite = primeiraIncompleta();
+  return h('div', { class: 'preencher-topo' },
+    h('div', { class: 'linha' },
+      h('button', { class: 'btn-x', 'aria-label': 'Sair do checklist', onclick: sairDoChecklist }, '✕'),
+      h('div', { class: 'titulo' }, ck.nome, h('small', null, setorNome(ck.setor_id))),
+      h('div', { class: 'contador' }, noResumo ? 'Resumo' : `${r.idx + 1} de ${total}`)),
+    h('div', { class: 'fatias', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': total, 'aria-valuenow': perguntas().filter(completa).length },
+      perguntas().map((p, i) => {
+        const e = completa(p) ? respostaEfetiva(p, r.respostas[p.id]) : null;
+        const cls = [e === 'info' ? 'info' : e || '', i === r.idx ? 'atual' : ''].join(' ');
+        return h('button', { class: cls, disabled: i > limite, 'aria-label': `Pergunta ${i + 1}`, onclick: () => irPara(i) });
+      })));
+}
+
+function telaPergunta(p) {
+  const x = r.respostas[p.id];
+  const area = h('div', { class: 'pergunta' },
+    p.bloco ? h('div', { class: 'bloco-nome' }, p.bloco) : null,
+    p.critico ? h('div', { class: 'critico-aviso' }, 'Item crítico') : null,
+    h('h1', { class: 'texto', tabindex: '-1' }, p.texto),
+    (p.como_conferir || p.foto_referencia_url) ? h('div', { class: 'como-conferir' },
+      h('b', null, 'Como conferir'),
+      p.como_conferir || null,
+      p.foto_referencia_url ? h('div', null, h('button', { class: 'ver-certo', onclick: () => verCerto(p) }, '🖼️ Ver como é o certo')) : null) : null);
+
+  if (p.mostra_pendencias) area.append(listaPendencias());
+
+  if (p.tipo === 'ok_problema') {
+    area.append(h('div', { class: 'respostas' },
+      botaoResp(p, 'ok', '✅', 'Está OK'),
+      botaoResp(p, 'problema', '❌', 'Tem problema'),
+      p.permite_na ? botaoResp(p, 'na', '➖', 'Não usamos hoje') : null));
+  } else {
+    area.append(campoNumero(p));
+    if (p.permite_na) area.append(h('div', { class: 'respostas' }, botaoResp(p, 'na', '➖', 'Não usamos hoje')));
+  }
+
+  const dinamico = h('div', { id: 'dinamico' });
+  area.append(dinamico);
+  desenharDinamico(p, dinamico);
+  if (x && p.tipo === 'informativo') { /* nada a mais */ }
+  return area;
+}
+
+function botaoResp(p, valor, emoji, rotulo) {
+  const x = r.respostas[p.id];
+  const marcado = x?.resposta === valor;
+  return h('button', {
+    class: `resp ${valor}`, 'aria-pressed': marcado ? 'true' : 'false',
+    onclick: async () => {
+      const y = resp(p);
+      y.resposta = valor;
+      if (valor === 'na') y.valor_numerico = null;
+      await salvar();
+      // "Está OK" e "Não usamos hoje" já passam para a próxima quando não falta nada
+      if (valor !== 'problema' && completa(p)) {
+        desenhar();
+        setTimeout(() => proxima(), 280);
+      } else desenhar();
+    },
+  }, h('span', { class: 'emoji', 'aria-hidden': 'true' }, emoji), rotulo);
+}
+
+function campoNumero(p) {
+  const x = r.respostas[p.id];
+  const valorTxt = x && x.valor_numerico !== null && x.valor_numerico !== undefined ? String(x.valor_numerico).replace('.', ',') : '';
+  const input = h('input', {
+    type: 'text', inputmode: 'decimal', autocomplete: 'off', value: valorTxt,
+    'aria-label': 'Digite o número', placeholder: '0',
+  });
+  const sinal = h('button', { class: 'btn-sinal', type: 'button', 'aria-label': 'Trocar sinal (negativo/positivo)', title: 'Negativo / positivo' }, '±');
+
+  const aplicar = async () => {
+    const limpo = input.value.replace(/\s/g, '').replace(',', '.').replace(/[^\d.-]/g, '');
+    const y = resp(p);
+    if (y.resposta === 'na') y.resposta = null;
+    y.valor_numerico = limpo === '' || limpo === '-' || Number.isNaN(Number(limpo)) ? null : Number(limpo);
+    await salvar();
+    desenharDinamico(p, document.getElementById('dinamico'));
+    atualizarRodape(p);
+  };
+  input.addEventListener('input', aplicar);
+  sinal.addEventListener('click', () => {
+    input.value = input.value.startsWith('-') ? input.value.slice(1) : '-' + input.value;
+    aplicar(); input.focus();
+  });
+
+  const ehTemperatura = /°\s*c|ºc/i.test(p.unidade || '');
+  return h('div', null,
+    h('div', { class: 'padrao' }, p.tipo === 'informativo' ? '🔢 Digite o número' : `🔢 Digite o número${p.texto_padrao ? '. ' + juntarUnidade(p.texto_padrao) + '.' : ''}`),
+    h('div', { class: 'numero-caixa' },
+      (ehTemperatura || (p.valor_max !== null && Number(p.valor_max) < 0)) ? sinal : null,
+      input,
+      p.unidade ? h('span', { class: 'unidade' }, p.unidade) : null),
+    p.tipo === 'informativo' ? h('p', { class: 'suave pequeno' }, 'Só para registro: não entra na nota.') : null);
+}
+
+// espaço que não quebra entre número e unidade: "-30 °C" fica sempre na mesma linha
+const juntarUnidade = (t) => t.replace(/(\d) (°C|ºC|%|kg|mg\/L)/g, '$1\u00a0$2');
+
+function desenharDinamico(p, el) {
+  if (!el) return;
+  const x = r.respostas[p.id];
+  const partes = [];
+  if (p.tipo === 'numero' && x && x.resposta !== 'na') {
+    const d = dentroPadrao(x.valor_numerico, p.valor_min, p.valor_max);
+    if (d !== null) partes.push(h('div', { class: `classificacao ${d ? 'dentro' : 'fora'}`, role: 'status' }, d ? '🟢 Dentro do padrão' : '🔴 Fora do padrão'));
+  }
+  const e = respostaEfetiva(p, x);
+  if (e === 'ok' && p.foto_obrigatoria === 'sempre') {
+    partes.push(passo('📷', 'Tire a foto', x.fotos.evidencia.length > 0, blocoFotos(p, 'evidencia', 'Tirar foto')));
+  }
+  if (e === 'problema') partes.push(passosProblema(p, x));
+  limpar(el, partes);
+}
+
+function passo(n, titulo, feito, ...conteudo) {
+  return h('div', { class: `passo ${feito ? 'feito' : ''}` },
+    h('h3', null, h('span', { class: 'n', 'aria-hidden': 'true' }, feito ? '✓' : n), titulo), conteudo);
+}
+
+function passosProblema(p, x) {
+  const desc = h('textarea', { 'aria-label': 'O que aconteceu?', placeholder: 'Escreva curto, ou grave um áudio', maxlength: 600 });
+  desc.value = x.descricao || '';
+  desc.addEventListener('input', async () => { x.descricao = desc.value; await salvar(); atualizarRodape(p); marcarPasso1(); });
+  const passo1 = passo('1', 'O que aconteceu?', !!(x.descricao?.trim() || x.audio), desc, blocoAudio(p, x));
+  const marcarPasso1 = () => passo1.classList.toggle('feito', !!(x.descricao?.trim() || x.audio));
+
+  const passo2 = passo('2', 'Foto do problema', x.fotos.problema.length > 0, blocoFotos(p, 'problema', 'Tirar foto do problema'));
+
+  const opc = (valor, rotulo) => h('button', {
+    class: 'opcao', 'aria-pressed': x.resolvido_na_hora === valor ? 'true' : 'false',
+    onclick: async () => { x.resolvido_na_hora = valor; await salvar(); desenhar(); },
+  }, rotulo);
+  const passo3 = passo('3', 'Conseguiu resolver agora?', x.resolvido_na_hora !== undefined && x.resolvido_na_hora !== null,
+    h('div', { class: 'opcoes-setor' }, opc(true, 'Sim, resolvi'), opc(false, 'Não, preciso de ajuda')));
+
+  let passo4 = null;
+  if (x.resolvido_na_hora === true) {
+    passo4 = passo('4', 'Foto de como ficou', x.fotos.depois.length > 0, blocoFotos(p, 'depois', 'Tirar foto de como ficou'));
+  } else if (x.resolvido_na_hora === false) {
+    const setores = estado.setores.filter((s) => s.ativo);
+    passo4 = passo('4', 'Quem precisa resolver?', !!x.setor_responsavel,
+      h('div', { class: 'opcoes-setor' }, setores.map((s) => h('button', {
+        class: 'opcao', 'aria-pressed': x.setor_responsavel === s.id ? 'true' : 'false',
+        onclick: async () => { x.setor_responsavel = s.id; await salvar(); desenhar(); },
+      }, s.nome))),
+      x.setor_responsavel ? h('p', { class: 'suave pequeno', style: { marginTop: '.6rem' } }, `Vai abrir uma pendência para o gestor da ${setorNome(x.setor_responsavel)}.`) : null);
+  }
+  return h('div', null, passo1, passo2, passo3, passo4);
+}
+
+function blocoFotos(p, tipo, rotulo) {
+  const x = resp(p);
+  const lista = x.fotos[tipo];
+  return h('div', null,
+    h('button', {
+      class: 'foto-btn', onclick: async () => {
+        const blob = await tirarFoto();
+        if (!blob) return;
+        lista.push(blob);
+        await salvar();
+        desenharDinamico(p, document.getElementById('dinamico'));
+        atualizarRodape(p);
+        atualizarFatias();
+      },
+    }, '📷 ', lista.length ? 'Tirar outra foto' : rotulo),
+    lista.length ? h('div', { class: 'fotos-mini' }, lista.map((b, i) => h('div', { class: 'mini' },
+      h('img', { src: urlBlob(b), alt: `Foto ${i + 1}`, onclick: () => verFoto(urlBlob(b)) }),
+      h('button', {
+        class: 'tirar', 'aria-label': 'Apagar foto', onclick: async () => {
+          lista.splice(i, 1); await salvar(); desenharDinamico(p, document.getElementById('dinamico')); atualizarRodape(p);
+        },
+      }, '✕')))) : null);
+}
+
+function blocoAudio(p, x) {
+  const linha = h('div', { class: 'audio-linha' });
+  const desenharAudio = () => {
+    if (gravador) {
+      const seg = Math.floor((Date.now() - gravador.inicio) / 1000);
+      limpar(linha,
+        h('span', { class: 'gravando' }, `● Gravando ${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, '0')}`),
+        h('button', {
+          class: 'btn perigo peq', onclick: async () => {
+            clearInterval(timerGravacao);
+            const g = gravador; gravador = null;
+            x.audio = await g.parar();
+            await salvar();
+            desenharDinamico(p, document.getElementById('dinamico'));
+            atualizarRodape(p);
+          },
+        }, '⏹ Parar'));
+    } else if (x.audio) {
+      limpar(linha,
+        h('audio', { controls: true, src: urlBlob(x.audio), style: { maxWidth: '100%' } }),
+        h('button', { class: 'btn sec peq', onclick: async () => { x.audio = null; await salvar(); desenharDinamico(p, document.getElementById('dinamico')); atualizarRodape(p); } }, 'Apagar áudio'));
+    } else {
+      limpar(linha, h('button', {
+        class: 'btn sec peq', onclick: async () => {
+          try {
+            gravador = await novoGravador();
+            timerGravacao = setInterval(desenharAudio, 1000);
+            desenharAudio();
+          } catch (e) { toast(e.message || 'Não foi possível usar o microfone.'); }
+        },
+      }, '🎤 Gravar áudio'));
+    }
+  };
+  desenharAudio();
+  return linha;
+}
+
+function listaPendencias() {
+  const caixa = h('div', { class: 'bloco' }, h('p', { class: 'suave' }, 'Carregando pendências…'));
+  carregarPendenciasSetor(ck.setor_id).then((lista) => {
+    if (lista === null) return limpar(caixa, h('p', { class: 'suave' }, 'Sem internet: abra a aba Pendências quando o sinal voltar.'));
+    const agora = new Date();
+    limpar(caixa,
+      h('b', null, `Pendências abertas para ${setorNome(ck.setor_id)}: ${lista.length}`),
+      lista.length ? h('ul', { style: { margin: '.5rem 0 0', paddingLeft: '1.2rem' } }, lista.map((pe) => h('li', {
+        style: new Date(pe.prazo) < agora ? { color: 'var(--problema)', fontWeight: 700 } : null,
+      }, pe.titulo, new Date(pe.prazo) < agora ? ' (vencida)' : ''))) : h('p', { class: 'suave' }, 'Nenhuma aberta.'));
+  }).catch(() => limpar(caixa, h('p', { class: 'suave' }, 'Não foi possível carregar as pendências.')));
+  return caixa;
+}
+
+async function verCerto(p) {
+  if (!navigator.onLine) return toast('A foto "Assim é o certo" precisa de internet.');
+  const url = await urlAssinada(p.foto_referencia_url);
+  if (url) verFoto(url); else toast('Foto não encontrada.');
+}
+
+// ------------------------------------------------------------------ rodapé
+function rodape(p, noResumo) {
+  const dentro = h('div', { class: 'dentro' });
+  const voltar = h('button', { class: 'btn sec voltar', disabled: r.idx === 0, onclick: () => irPara(r.idx - 1) }, '‹ Voltar');
+  if (noResumo) {
+    const pronto = perguntas().every(completa);
+    dentro.append(voltar, h('button', { class: 'btn', id: 'btn-enviar', disabled: !pronto, onclick: enviar }, 'Enviar checklist'));
+  } else {
+    const ultima = r.idx === perguntas().length - 1;
+    dentro.append(voltar, h('button', { class: 'btn', id: 'btn-proxima', onclick: proxima }, ultima ? 'Ver resumo' : 'Próxima ›'));
+  }
+  const el = h('div', { class: 'rodape-fixo' }, h('div', { class: 'dentro', style: { display: 'block' } },
+    h('div', { id: 'falta', class: 'pequeno', style: { textAlign: 'center', marginBottom: '.4rem', color: 'var(--problema)', fontWeight: 700 } }),
+    dentro));
+  setTimeout(() => atualizarRodape(p), 0);
+  return el;
+}
+
+function atualizarRodape(p) {
+  const b = document.getElementById('btn-proxima');
+  const f = document.getElementById('falta');
+  if (!b || !p) return;
+  const msg = falta(p);
+  b.disabled = !!msg;
+  if (f) f.textContent = msg && r.respostas[p.id] ? msg : '';
+  atualizarFatias();
+}
+
+function atualizarFatias() {
+  const t = raiz.querySelector('.preencher-topo');
+  if (t) t.replaceWith(topo(perguntas().length, r.idx >= perguntas().length));
+}
+
+async function irPara(i) {
+  if (gravador) return toast('Pare a gravação primeiro.');
+  r.idx = Math.max(0, Math.min(i, perguntas().length));
+  await salvar();
+  desenhar();
+}
+
+async function proxima() {
+  const p = perguntas()[r.idx];
+  if (p && !completa(p)) return toast(falta(p));
+  await irPara(r.idx + 1);
+}
+
+// ------------------------------------------------------------------ resumo e envio
+function telaResumo() {
+  const n = calcularNota(perguntas(), r.respostas);
+  const problemas = perguntas().filter((p) => respostaEfetiva(p, r.respostas[p.id]) === 'problema');
+  const incompletas = perguntas().filter((p) => !completa(p));
+  return h('div', null,
+    h('h1', { tabindex: '-1', style: { marginTop: '.6rem' } }, 'Confira antes de enviar'),
+    h('div', { class: 'bloco centro' },
+      n.nota === null ? h('p', { class: 'suave' }, 'Sem itens que contam nota.')
+        : [h('div', { class: 'nota-grande' }, String(n.nota).replace('.', ',')),
+          h('div', { class: `semaforo ${n.semaforo}`, style: { marginTop: '.4rem', fontSize: '1.2rem' } }, NOME_SEMAFORO[n.semaforo]),
+          n.critico ? h('p', { class: 'pequeno', style: { color: 'var(--problema)', marginTop: '.5rem' } }, 'Teve item crítico com problema: a nota fica no máximo 74.') : null]),
+    h('div', { class: 'resumo-numeros' },
+      h('div', { class: 'ok' }, h('b', null, n.ok), 'Está OK'),
+      h('div', { class: 'prob' }, h('b', null, n.problema), 'Com problema'),
+      h('div', { class: 'na' }, h('b', null, n.na), 'Não usamos')),
+    incompletas.length ? h('div', { class: 'erro-msg' }, `Faltam ${incompletas.length} pergunta(s). Toque nelas abaixo para completar.`) : null,
+    problemas.length ? h('div', { class: 'bloco' },
+      h('h2', null, 'Problemas encontrados'),
+      problemas.map((p) => {
+        const x = r.respostas[p.id];
+        return h('div', { class: 'linha-resp' },
+          h('span', { class: 'marca' }, x.resolvido_na_hora ? '🔧' : '📌'),
+          h('div', { class: 'txt' }, h('b', null, p.texto),
+            h('div', { class: 'suave pequeno' }, x.resolvido_na_hora ? 'Resolvido na hora' : `Pendência para ${setorNome(x.setor_responsavel)}`)));
+      })) : null,
+    h('div', { class: 'bloco' },
+      h('h2', null, 'Todas as respostas'),
+      perguntas().map((p, i) => {
+        const x = r.respostas[p.id];
+        const e = completa(p) ? respostaEfetiva(p, x) : null;
+        const marca = { ok: '✅', problema: '❌', na: '➖', info: '🔢' }[e] || '⚠️';
+        const valor = (p.tipo !== 'ok_problema' && x && x.valor_numerico != null) ? ` ${String(x.valor_numerico).replace('.', ',')} ${p.unidade || ''}` : '';
+        return h('button', { class: 'linha-resp', style: { width: '100%', background: 'none', border: 0, borderBottom: '1px solid var(--linha)', textAlign: 'left', cursor: 'pointer' }, onclick: () => irPara(i) },
+          h('span', { class: 'marca' }, marca),
+          h('span', { class: 'txt' }, p.texto, valor ? h('b', null, valor) : null, !e ? h('div', { class: 'pequeno', style: { color: 'var(--problema)' } }, falta(p)) : null));
+      })),
+    h('p', { class: 'suave pequeno centro' }, 'Depois de enviado, o checklist não pode ser alterado. Só recebe comentários.'));
+}
+
+async function enviar() {
+  const botao = document.getElementById('btn-enviar');
+  if (botao) { botao.disabled = true; botao.textContent = 'Salvando…'; }
+  const arquivos = [];
+  const addArq = (blob, chave) => { arquivos.push({ chave, blob }); return chave; };
+
+  const respostas = perguntas().map((p) => {
+    const x = r.respostas[p.id];
+    const e = respostaEfetiva(p, x);
+    const base = { pergunta_id: p.id, resposta: e === 'info' ? null : e, valor_numerico: x.valor_numerico ?? null, fotos: [] };
+    if (e === 'na') base.valor_numerico = null;
+    if (e === 'ok' && p.foto_obrigatoria === 'sempre') {
+      x.fotos.evidencia.forEach((b, i) => base.fotos.push({ tipo: 'evidencia', chave: addArq(b, `${p.ordem}-evidencia-${i + 1}`) }));
+    }
+    if (e === 'problema') {
+      base.descricao = x.descricao?.trim() || null;
+      if (x.audio) base.audio_chave = addArq(x.audio, `${p.ordem}-audio`);
+      base.resolvido_na_hora = !!x.resolvido_na_hora;
+      base.setor_responsavel = x.resolvido_na_hora ? null : x.setor_responsavel;
+      x.fotos.problema.forEach((b, i) => base.fotos.push({ tipo: 'problema', chave: addArq(b, `${p.ordem}-problema-${i + 1}`) }));
+      if (x.resolvido_na_hora) x.fotos.depois.forEach((b, i) => base.fotos.push({ tipo: 'depois', chave: addArq(b, `${p.ordem}-depois-${i + 1}`) }));
+    }
+    return base;
+  });
+
+  const agora = new Date();
+  await enfileirar({
+    id: r.id,
+    nome: `${setorNome(ck.setor_id)}: ${ck.nome}`,
+    setor_id: ck.setor_id,
+    data_ref: hojeISO(agora),
+    payload: { id: r.id, checklist_id: ck.id, hora_aparelho: agora.toISOString(), respostas },
+    arquivos,
+  });
+  await rascunhos.del(ck.id);
+  toast(navigator.onLine ? 'Enviando checklist…' : 'Salvo no celular. Vai enviar sozinho quando a internet voltar.', 4500);
+  location.hash = '#/inicio';
+  sincronizar();
+}
+
+function sairDoChecklist() {
+  if (gravador) { gravador.cancelar(); gravador = null; clearInterval(timerGravacao); }
+  modal((fechar) => h('div', null,
+    h('h2', null, 'Sair do checklist?'),
+    h('p', null, 'Suas respostas e fotos ficam guardadas neste celular. Você continua de onde parou.'),
+    h('div', { class: 'acoes' },
+      h('button', { class: 'btn sec', onclick: fechar }, 'Ficar'),
+      h('button', { class: 'btn', onclick: () => { fechar(); location.hash = '#/inicio'; } }, 'Continuar depois')),
+    h('div', { class: 'acoes' },
+      h('button', {
+        class: 'btn perigo cheio', onclick: async () => {
+          await rascunhos.del(ck.id); fechar(); location.hash = '#/inicio';
+        },
+      }, 'Apagar respostas e sair'))));
+}

@@ -1,0 +1,321 @@
+// Admin da Gerência: cadastros sem precisar de código
+import { sb, msgErro, enviarArquivo, urlAssinada } from '../supa.js';
+import { estado, carregarBase, setorNome } from '../estado.js';
+import { tirarFoto } from '../media.js';
+import { h, limpar, toast, modal, confirmar, hhmm, uuid, NOMES_DIAS } from '../ui.js';
+
+const ABAS = [['checklists', 'Checklists'], ['setores', 'Setores'], ['usuarios', 'Usuários'], ['ajustes', 'Ajustes']];
+let main, abertoChecklist = null;
+
+export async function render(el, [aba = 'checklists']) {
+  main = el;
+  if (!navigator.onLine) return limpar(main, h('h1', null, 'Admin'), h('div', { class: 'vazio' }, 'O Admin precisa de internet.'));
+  const corpo = h('div', null, h('p', { class: 'suave' }, 'Carregando…'));
+  limpar(main,
+    h('h1', null, 'Admin'),
+    h('div', { class: 'abas', role: 'tablist' }, ABAS.map(([id, nome]) => h('button', {
+      role: 'tab', 'aria-selected': aba === id ? 'true' : 'false', onclick: () => { abertoChecklist = null; location.hash = `#/admin/${id}`; },
+    }, nome))),
+    corpo);
+  await ({ checklists: abaChecklists, setores: abaSetores, usuarios: abaUsuarios, ajustes: abaAjustes }[aba] || abaChecklists)(corpo);
+}
+
+const recarregar = async () => { await carregarBase({ forcar: true }).catch(() => {}); render(main, [location.hash.split('/')[2] || 'checklists']); };
+const campo = (rotulo, input, dica) => h('label', { class: 'campo' }, h('span', null, rotulo), input, dica ? h('small', { class: 'suave' }, dica) : null);
+const FREQ = { diario: 'Diário', semanal: 'Semanal', mensal: 'Mensal' };
+const TIPO = { ok_problema: 'Está OK / Tem problema', numero: 'Número com padrão', informativo: 'Número só para registro' };
+
+// ================================================================== CHECKLISTS
+async function abaChecklists(corpo) {
+  if (abertoChecklist) return telaPerguntas(corpo, abertoChecklist);
+  const { data: cks, error } = await sb.from('ck_checklists').select('*, perguntas:ck_perguntas(id, ativo)').order('ordem');
+  if (error) throw error;
+  limpar(corpo,
+    h('div', { class: 'acoes', style: { marginTop: 0 } }, h('button', { class: 'btn', onclick: () => formChecklist() }, '+ Novo checklist')),
+    estado.setores.map((s) => {
+      const meus = cks.filter((c) => c.setor_id === s.id);
+      return h('div', { class: 'bloco' },
+        h('h2', null, s.nome),
+        meus.length ? meus.map((c) => h('div', { class: `admin-perg ${c.ativo ? '' : 'inativa'}` },
+          h('div', { class: 'txt' },
+            h('b', null, c.nome),
+            h('div', { class: 'suave pequeno' }, `${FREQ[c.frequencia]}, ${c.dias_semana.map((d) => NOMES_DIAS[d]).join(' ')}, das ${hhmm(c.janela_inicio)} às ${hhmm(c.janela_fim)}. ${c.perguntas.filter((p) => p.ativo).length} perguntas ativas. Versão ${c.versao}.`)),
+          h('button', { class: 'btn sec peq', onclick: () => formChecklist(c) }, 'Editar'),
+          h('button', { class: 'btn peq', onclick: () => { abertoChecklist = c.id; abaChecklists(corpo); } }, 'Perguntas')))
+          : h('p', { class: 'suave' }, 'Nenhum checklist.'));
+    }));
+}
+
+function formChecklist(c = {}) {
+  modal((fechar) => {
+    const nome = h('input', { type: 'text', value: c.nome || '' });
+    const setor = h('select', null, estado.setores.map((s) => h('option', { value: s.id, selected: c.setor_id === s.id }, s.nome)));
+    const freq = h('select', null, Object.entries(FREQ).map(([v, n]) => h('option', { value: v, selected: (c.frequencia || 'diario') === v }, n)));
+    const ini = h('input', { type: 'time', value: hhmm(c.janela_inicio) || '06:00' });
+    const fim = h('input', { type: 'time', value: hhmm(c.janela_fim) || '18:00' });
+    const ordem = h('input', { type: 'number', value: c.ordem ?? 0 });
+    const ativo = h('input', { type: 'checkbox', checked: c.ativo !== false });
+    const diasSel = new Set(c.dias_semana || [1, 2, 3, 4, 5, 6]);
+    const dias = h('div', { class: 'dias' }, NOMES_DIAS.map((n, i) => h('label', null,
+      h('input', { type: 'checkbox', checked: diasSel.has(i), onchange: (e) => (e.target.checked ? diasSel.add(i) : diasSel.delete(i)) }), n)));
+    const msg = h('div');
+    return h('div', null,
+      h('h2', null, c.id ? 'Editar checklist' : 'Novo checklist'), msg,
+      campo('Nome', nome), campo('Setor', setor), campo('Frequência', freq),
+      h('div', { class: 'linha-campos' }, campo('Janela: início', ini), campo('Janela: fim', fim)),
+      h('div', { class: 'campo' }, h('span', { style: { fontWeight: 700 } }, 'Dias'), dias),
+      campo('Ordem na tela', ordem),
+      h('label', { class: 'check' }, ativo, 'Ativo'),
+      h('div', { class: 'acoes' },
+        h('button', { class: 'btn sec', onclick: fechar }, 'Cancelar'),
+        h('button', { class: 'btn', onclick: async () => {
+          if (!nome.value.trim()) return limpar(msg, h('div', { class: 'erro-msg' }, 'Dê um nome ao checklist.'));
+          if (!diasSel.size) return limpar(msg, h('div', { class: 'erro-msg' }, 'Escolha pelo menos um dia.'));
+          if (fim.value <= ini.value) return limpar(msg, h('div', { class: 'erro-msg' }, 'O fim da janela precisa ser depois do início.'));
+          const reg = { nome: nome.value.trim(), setor_id: setor.value, frequencia: freq.value, janela_inicio: ini.value, janela_fim: fim.value,
+            dias_semana: [...diasSel].sort(), ordem: Number(ordem.value) || 0, ativo: ativo.checked, atualizado_em: new Date().toISOString() };
+          const { error } = c.id ? await sb.from('ck_checklists').update(reg).eq('id', c.id) : await sb.from('ck_checklists').insert(reg);
+          if (error) return limpar(msg, h('div', { class: 'erro-msg' }, msgErro(error)));
+          fechar(); toast('Checklist salvo.'); recarregar();
+        } }, 'Salvar')));
+  });
+}
+
+async function telaPerguntas(corpo, checklistId) {
+  const [{ data: c }, { data: pergs, error }] = await Promise.all([
+    sb.from('ck_checklists').select('*').eq('id', checklistId).single(),
+    sb.from('ck_perguntas').select('*').eq('checklist_id', checklistId).order('ordem'),
+  ]);
+  if (error) throw error;
+  const mover = async (i, d) => {
+    const a = pergs[i], b = pergs[i + d];
+    if (!b) return;
+    await sb.from('ck_perguntas').update({ ordem: b.ordem }).eq('id', a.id);
+    await sb.from('ck_perguntas').update({ ordem: a.ordem === b.ordem ? a.ordem + d : a.ordem }).eq('id', b.id);
+    telaPerguntas(corpo, checklistId);
+  };
+  limpar(corpo,
+    h('button', { class: 'btn sec peq', onclick: () => { abertoChecklist = null; abaChecklists(corpo); } }, '‹ Todos os checklists'),
+    h('h2', { style: { marginTop: '1rem' } }, `${setorNome(c.setor_id)}: ${c.nome}`),
+    h('p', { class: 'suave pequeno' }, 'Editar uma pergunta não muda os checklists já enviados: eles guardam o texto, o peso e o crítico de quando foram preenchidos. Pergunta que já foi respondida não pode ser apagada, só desativada.'),
+    h('div', { class: 'acoes' }, h('button', { class: 'btn', onclick: () => formPergunta(c, { ordem: (pergs.at(-1)?.ordem || 0) + 1 }, () => telaPerguntas(corpo, checklistId)) }, '+ Nova pergunta')),
+    h('div', { class: 'bloco' }, pergs.length ? pergs.map((p, i) => h('div', { class: `admin-perg ${p.ativo ? '' : 'inativa'}` },
+      h('div', { class: 'mover' },
+        h('button', { 'aria-label': 'Subir', disabled: i === 0, onclick: () => mover(i, -1) }, '▲'),
+        h('button', { 'aria-label': 'Descer', disabled: i === pergs.length - 1, onclick: () => mover(i, 1) }, '▼')),
+      h('div', { class: 'txt' },
+        h('div', null, h('b', null, `${i + 1}. `), p.texto),
+        h('div', { class: 'suave pequeno' }, [TIPO[p.tipo], p.tipo !== 'informativo' ? `peso ${p.peso}` : null, p.critico ? 'crítico' : null,
+          p.permite_na ? 'aceita "Não usamos hoje"' : null, p.foto_obrigatoria === 'sempre' ? 'foto sempre' : null,
+          p.foto_referencia_url ? 'tem foto do certo' : null].filter(Boolean).join(', '))),
+      h('button', { class: 'btn sec peq', onclick: () => formPergunta(c, p, () => telaPerguntas(corpo, checklistId)) }, 'Editar'),
+      h('button', { class: 'btn sec peq', onclick: async () => {
+        await sb.from('ck_perguntas').update({ ativo: !p.ativo }).eq('id', p.id);
+        toast(p.ativo ? 'Pergunta desativada.' : 'Pergunta ativada.'); telaPerguntas(corpo, checklistId); carregarBase({ forcar: true }).catch(() => {});
+      } }, p.ativo ? 'Desativar' : 'Ativar'))) : h('p', { class: 'suave' }, 'Nenhuma pergunta.')));
+}
+
+function formPergunta(c, p, depois) {
+  const novo = !p.id;
+  const id = p.id || uuid();
+  let fotoRef = p.foto_referencia_url || null;
+  let fotoNova = null;
+  modal((fechar) => {
+    const texto = h('textarea', { placeholder: 'Escreva de forma que "Sim / Está OK" seja o resultado bom' }); texto.value = p.texto || '';
+    const como = h('input', { type: 'text', value: p.como_conferir || '', placeholder: 'O que olhar para responder' });
+    const bloco = h('input', { type: 'text', value: p.bloco || '', placeholder: 'Opcional (ex.: Câmaras)' });
+    const tipo = h('select', null, Object.entries(TIPO).map(([v, n]) => h('option', { value: v, selected: (p.tipo || 'ok_problema') === v }, n)));
+    const unidade = h('input', { type: 'text', value: p.unidade || '', placeholder: '°C, kg, %, mg/L' });
+    const vmin = h('input', { type: 'text', inputmode: 'decimal', value: p.valor_min ?? '' });
+    const vmax = h('input', { type: 'text', inputmode: 'decimal', value: p.valor_max ?? '' });
+    const padrao = h('input', { type: 'text', value: p.texto_padrao || '', placeholder: 'Precisa estar em -18 °C ou mais frio' });
+    const peso = h('select', null, [[1, '1 (normal)'], [2, '2 (importante)'], [3, '3 (crítico)']].map(([v, n]) => h('option', { value: v, selected: (p.peso || 1) === v }, n)));
+    const critico = h('input', { type: 'checkbox', checked: !!p.critico });
+    const na = h('input', { type: 'checkbox', checked: !!p.permite_na });
+    const foto = h('select', null, [['nunca', 'Nunca (só a do problema)'], ['se_problema', 'Só quando tem problema'], ['sempre', 'Sempre, como evidência']]
+      .map(([v, n]) => h('option', { value: v, selected: (p.foto_obrigatoria || 'se_problema') === v }, n)));
+    const pend = h('input', { type: 'checkbox', checked: !!p.mostra_pendencias });
+    const ativo = h('input', { type: 'checkbox', checked: p.ativo !== false });
+    const camposNumero = h('div', null,
+      h('div', { class: 'linha-campos' }, campo('Unidade', unidade), campo('Mínimo', vmin, 'vazio = sem mínimo'), campo('Máximo', vmax, 'vazio = sem máximo')),
+      campo('Texto do padrão (aparece na tela)', padrao));
+    const msg = h('div');
+    const prevRef = h('div', { class: 'fotos-mini' });
+    const mostrarRef = async () => {
+      if (fotoNova) return limpar(prevRef, h('img', { src: URL.createObjectURL(fotoNova), alt: 'Assim é o certo' }));
+      if (fotoRef) { const u = await urlAssinada(fotoRef); return limpar(prevRef, u ? h('img', { src: u, alt: 'Assim é o certo' }) : null); }
+      limpar(prevRef);
+    };
+    mostrarRef();
+    const ajustarTipo = () => { camposNumero.classList.toggle('oculto', tipo.value === 'ok_problema'); };
+    tipo.addEventListener('change', ajustarTipo); ajustarTipo();
+    critico.addEventListener('change', () => { if (critico.checked) peso.value = '3'; });
+
+    return h('div', null,
+      h('h2', null, novo ? 'Nova pergunta' : 'Editar pergunta'), msg,
+      campo('Pergunta', texto, 'Uma coisa por pergunta, sem siglas.'),
+      campo('Como conferir', como),
+      campo('Bloco', bloco),
+      campo('Tipo', tipo),
+      camposNumero,
+      h('div', { class: 'linha-campos' }, campo('Peso', peso), campo('Foto', foto)),
+      h('label', { class: 'check' }, critico, 'Item crítico (problema deixa a nota vermelha e avisa a gerência)'),
+      h('label', { class: 'check' }, na, 'Aceita "Não usamos hoje"'),
+      h('label', { class: 'check' }, pend, 'Mostrar a lista de pendências abertas do setor nesta pergunta'),
+      h('label', { class: 'check' }, ativo, 'Ativa'),
+      h('div', { class: 'campo' },
+        h('span', { style: { fontWeight: 700 } }, 'Foto "Assim é o certo"'),
+        h('div', { class: 'acoes', style: { marginTop: '.3rem' } },
+          h('button', { class: 'btn sec peq', onclick: async () => { fotoNova = await tirarFoto(); mostrarRef(); } }, '📷 Escolher foto'),
+          (fotoRef || fotoNova) ? h('button', { class: 'btn sec peq', onclick: (e) => { fotoRef = null; fotoNova = null; mostrarRef(); e.target.remove(); } }, 'Remover foto') : null),
+        prevRef),
+      h('div', { class: 'acoes' },
+        h('button', { class: 'btn sec', onclick: fechar }, 'Cancelar'),
+        !novo ? h('button', { class: 'btn perigo', onclick: async () => {
+          if (!await confirmar('Apagar a pergunta?', 'Se ela já foi respondida, não será possível apagar: desative em vez disso.', 'Apagar', true)) return;
+          const { error } = await sb.from('ck_perguntas').delete().eq('id', id);
+          if (error) return toast('Esta pergunta já tem respostas. Use "Desativar".', 5000);
+          fechar(); toast('Pergunta apagada.'); depois(); carregarBase({ forcar: true }).catch(() => {});
+        } }, 'Apagar') : null,
+        h('button', { class: 'btn', onclick: async (ev) => {
+          const num = (v) => (String(v).trim() === '' ? null : Number(String(v).replace(',', '.')));
+          if (!texto.value.trim()) return limpar(msg, h('div', { class: 'erro-msg' }, 'Escreva a pergunta.'));
+          if (tipo.value === 'numero' && num(vmin.value) === null && num(vmax.value) === null) {
+            return limpar(msg, h('div', { class: 'erro-msg' }, 'Pergunta de número com padrão precisa de mínimo ou máximo.'));
+          }
+          ev.target.disabled = true;
+          try {
+            if (fotoNova) fotoRef = await enviarArquivo(`referencia/${id}.jpg`, fotoNova);
+            const reg = {
+              id, checklist_id: c.id, ordem: p.ordem ?? 0, texto: texto.value.trim(), como_conferir: como.value.trim() || null,
+              bloco: bloco.value.trim() || null, tipo: tipo.value,
+              unidade: tipo.value === 'ok_problema' ? null : unidade.value.trim() || null,
+              valor_min: tipo.value === 'numero' ? num(vmin.value) : null, valor_max: tipo.value === 'numero' ? num(vmax.value) : null,
+              texto_padrao: tipo.value === 'numero' ? padrao.value.trim() || null : null,
+              peso: Number(peso.value), critico: critico.checked, permite_na: na.checked,
+              foto_obrigatoria: tipo.value === 'informativo' ? 'nunca' : foto.value, mostra_pendencias: pend.checked, ativo: ativo.checked,
+              foto_referencia_url: fotoRef,
+            };
+            const { error } = novo ? await sb.from('ck_perguntas').insert(reg) : await sb.from('ck_perguntas').update(reg).eq('id', id);
+            if (error) throw error;
+            fechar(); toast('Pergunta salva.'); depois(); carregarBase({ forcar: true }).catch(() => {});
+          } catch (e) {
+            ev.target.disabled = false;
+            limpar(msg, h('div', { class: 'erro-msg' }, msgErro(e)));
+          }
+        } }, 'Salvar')));
+  });
+}
+
+// ================================================================== SETORES
+async function abaSetores(corpo) {
+  const [{ data: setores, error }, { data: perfis }] = await Promise.all([
+    sb.from('ck_setores').select('*').order('nome'),
+    sb.from('ck_perfis').select('id, nome, setor_id, perfil, ativo').eq('ativo', true).order('nome'),
+  ]);
+  if (error) throw error;
+  limpar(corpo,
+    h('p', { class: 'suave' }, 'O gestor do setor é quem aparece no painel de aderência. Os quatro setores são usados pelas regras de alerta e não podem ser apagados, só renomeados ou desativados.'),
+    setores.map((s) => {
+      const nome = h('input', { type: 'text', value: s.nome });
+      const gestor = h('select', null, h('option', { value: '' }, 'Sem gestor definido'),
+        perfis.filter((p) => p.setor_id === s.id).map((p) => h('option', { value: p.id, selected: s.gestor_id === p.id }, p.nome)));
+      const ativo = h('input', { type: 'checkbox', checked: s.ativo });
+      return h('div', { class: 'bloco' },
+        h('div', { class: 'linha-campos' }, campo('Nome', nome), campo('Gestor', gestor)),
+        h('label', { class: 'check' }, ativo, 'Ativo'),
+        h('button', { class: 'btn sec peq', onclick: async () => {
+          const { error: e } = await sb.from('ck_setores').update({ nome: nome.value.trim(), gestor_id: gestor.value || null, ativo: ativo.checked }).eq('id', s.id);
+          if (e) return toast(msgErro(e));
+          toast('Setor salvo.'); recarregar();
+        } }, 'Salvar'));
+    }));
+}
+
+// ================================================================== USUÁRIOS
+async function abaUsuarios(corpo) {
+  const { data: perfis, error } = await sb.from('ck_perfis').select('*').order('nome');
+  if (error) throw error;
+  limpar(corpo,
+    h('div', { class: 'acoes', style: { marginTop: 0 } }, h('button', { class: 'btn', onclick: () => formUsuario() }, '+ Novo usuário')),
+    h('div', { class: 'bloco tabela-wrap' }, h('table', null,
+      h('thead', null, h('tr', null, h('th', null, 'Nome'), h('th', null, 'Login'), h('th', null, 'Perfil'), h('th', null, 'Setor'), h('th', null, 'Situação'), h('th', null, ''))),
+      h('tbody', null, perfis.map((p) => h('tr', null,
+        h('td', null, p.nome), h('td', null, p.usuario || '—'), h('td', null, p.perfil === 'gerencia' ? 'Gerência' : 'Gestor'),
+        h('td', null, p.setor_id ? setorNome(p.setor_id) : '—'), h('td', null, p.ativo ? 'Ativo' : 'Desativado'),
+        h('td', null, h('button', { class: 'btn sec peq', onclick: () => formUsuario(p) }, 'Editar'))))))));
+}
+
+function formUsuario(p = null) {
+  modal((fechar) => {
+    const nome = h('input', { type: 'text', value: p?.nome || '' });
+    const usuario = h('input', { type: 'text', value: p?.usuario || '', autocapitalize: 'none', disabled: !!p, placeholder: 'ex.: joao.producao' });
+    const senha = h('input', { type: 'text', inputmode: 'numeric', placeholder: p ? 'Deixe vazio para não mudar' : 'Pelo menos 6 dígitos' });
+    const perfil = h('select', null, h('option', { value: 'gestor', selected: p?.perfil !== 'gerencia' }, 'Gestor de setor'), h('option', { value: 'gerencia', selected: p?.perfil === 'gerencia' }, 'Gerência'));
+    const setor = h('select', null, h('option', { value: '' }, '—'), estado.setores.map((s) => h('option', { value: s.id, selected: p?.setor_id === s.id }, s.nome)));
+    const ativo = h('input', { type: 'checkbox', checked: p ? p.ativo : true });
+    const msg = h('div');
+    const erro = (t) => limpar(msg, h('div', { class: 'erro-msg' }, t));
+    return h('div', null,
+      h('h2', null, p ? 'Editar usuário' : 'Novo usuário'), msg,
+      campo('Nome', nome),
+      campo('Usuário (login)', usuario, p ? null : 'O gestor entra com este usuário e o PIN.'),
+      campo(p ? 'Novo PIN ou senha' : 'PIN ou senha', senha),
+      h('div', { class: 'linha-campos' }, campo('Perfil', perfil), campo('Setor', setor)),
+      p ? h('label', { class: 'check' }, ativo, 'Ativo') : null,
+      h('div', { class: 'acoes' },
+        h('button', { class: 'btn sec', onclick: fechar }, 'Cancelar'),
+        h('button', { class: 'btn', onclick: async (ev) => {
+          if (!nome.value.trim()) return erro('Informe o nome.');
+          if (perfil.value === 'gestor' && !setor.value) return erro('Escolha o setor do gestor.');
+          if ((!p || senha.value) && senha.value.length < 6) return erro('O PIN ou senha precisa ter pelo menos 6 dígitos.');
+          ev.target.disabled = true;
+          try {
+            if (!p) {
+              if (!/^[a-z0-9._-]{3,}$/i.test(usuario.value.trim())) throw new Error('Usuário só com letras, números, ponto ou traço (mínimo 3).');
+              const { data, error } = await sb.functions.invoke('ck-admin-usuarios', { body: {
+                acao: 'criar', nome: nome.value.trim(), usuario: usuario.value.trim().toLowerCase(), senha: senha.value,
+                perfil: perfil.value, setor_id: perfil.value === 'gestor' ? setor.value : null } });
+              if (error || data?.erro) throw new Error(data?.erro || await erroDaFuncao(error));
+            } else {
+              const { error } = await sb.from('ck_perfis').update({
+                nome: nome.value.trim(), perfil: perfil.value, setor_id: perfil.value === 'gestor' ? setor.value : null, ativo: ativo.checked }).eq('id', p.id);
+              if (error) throw error;
+              if (senha.value) {
+                const { data, error: e2 } = await sb.functions.invoke('ck-admin-usuarios', { body: { acao: 'redefinir_senha', id: p.id, senha: senha.value } });
+                if (e2 || data?.erro) throw new Error(data?.erro || await erroDaFuncao(e2));
+              }
+            }
+            fechar(); toast('Usuário salvo.'); recarregar();
+          } catch (e) {
+            ev.target.disabled = false; erro(msgErro(e));
+          }
+        } }, 'Salvar')));
+  });
+}
+
+// mensagem de erro devolvida pela Edge Function
+async function erroDaFuncao(error) {
+  try { const corpo = await error.context.json(); if (corpo?.erro) return corpo.erro; } catch { /* sem corpo */ }
+  return error?.message || 'Não foi possível salvar.';
+}
+
+// ================================================================== AJUSTES
+async function abaAjustes(corpo) {
+  const { data, error } = await sb.from('ck_config').select('*').order('chave');
+  if (error) throw error;
+  limpar(corpo,
+    h('div', { class: 'bloco' },
+      h('h2', null, 'Prazos e avisos'),
+      data.map((c) => {
+        const v = h('input', { type: 'number', min: 1, value: c.valor });
+        return h('div', { class: 'admin-perg' },
+          h('div', { class: 'txt' }, c.descricao || c.chave),
+          h('div', { style: { width: '110px' } }, v),
+          h('button', { class: 'btn sec peq', onclick: async () => {
+            const { error: e } = await sb.from('ck_config').update({ valor: String(v.value) }).eq('chave', c.chave);
+            if (e) return toast(msgErro(e));
+            toast('Salvo.');
+          } }, 'Salvar'));
+      })));
+}
