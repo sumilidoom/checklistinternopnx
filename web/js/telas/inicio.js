@@ -50,7 +50,7 @@ async function desenhar(main, execs, pendLista) {
 
   const status = (ck) => {
     const ini = inicioPeriodo(ck, hoje);
-    const naFila = fila.find((f) => f.payload.checklist_id === ck.id && f.data_ref >= ini);
+    const naFila = fila.find((f) => !f.rpc && f.payload.checklist_id === ck.id && f.data_ref >= ini);
     if (naFila) return { tipo: naFila.erro ? 'atrasado' : 'fila', texto: naFila.erro ? 'Não enviado' : 'Esperando internet' };
     const ex = execs.find((e) => e.checklist_id === ck.id && e.data_ref >= ini);
     if (ex) return { tipo: 'feito', texto: 'Feito', exec: ex };
@@ -92,9 +92,9 @@ async function desenhar(main, execs, pendLista) {
   const comErro = fila.filter((f) => f.erro);
   if (comErro.length) {
     conteudo.push(h('div', { class: 'bloco' },
-      h('h2', null, 'Checklist que não foi aceito'),
+      h('h2', null, 'Envio que não foi aceito'),
       comErro.map((f) => h('div', null,
-        h('p', null, h('b', null, f.nome), ` (${dataHora(f.payload.hora_aparelho)})`),
+        h('p', null, h('b', null, f.nome), ` (${dataHora(f.payload.hora_aparelho || f.payload.executado_em)})`),
         h('div', { class: 'erro-msg' }, f.erro),
         h('div', { class: 'acoes' },
           h('button', { class: 'btn sec', onclick: async () => { await tentarDeNovo(f.id); render(main); } }, 'Tentar de novo'),

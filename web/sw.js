@@ -1,11 +1,11 @@
 // Service worker: abre o app na hora (mesmo sem internet) e recebe as notificações push.
 // Ao publicar uma versão nova, troque o número de VERSAO.
-const VERSAO = 'ck-v5';
+const VERSAO = 'ck-v6';
 const ARQUIVOS = [
   './', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/config.js', 'js/supa.js', 'js/idb.js', 'js/ui.js', 'js/nota.js', 'js/media.js', 'js/estado.js', 'js/sync.js', 'js/icones.js',
   'js/telas/inicio.js', 'js/telas/preencher.js', 'js/telas/pendencias.js', 'js/telas/historico.js', 'js/telas/alertas.js',
-  'js/telas/painel.js', 'js/telas/relatorios.js', 'js/telas/admin.js',
+  'js/telas/painel.js', 'js/telas/relatorios.js', 'js/telas/admin.js', 'js/telas/cronogramas.js', 'js/telas/executar.js',
   'vendor/supabase.js', 'vendor/591.supabase.js', 'img/trigo.png', 'img/pannemix.png', 'icons/icon-192.png', 'icons/icon-512.png',
   'fonts/hanken-grotesk-latin-400-normal.woff2', 'fonts/hanken-grotesk-latin-500-normal.woff2', 'fonts/hanken-grotesk-latin-600-normal.woff2',
   'fonts/hanken-grotesk-latin-700-normal.woff2', 'fonts/hanken-grotesk-latin-800-normal.woff2',

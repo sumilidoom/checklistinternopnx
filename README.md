@@ -113,6 +113,23 @@ Os alertas ficam na aba **Avisos** do app e chegam como push em quem ativou os a
 celular. No iPhone, o push só funciona com o app instalado pela opção
 "Adicionar à Tela de Início" do Safari (iOS 16.4 ou mais novo).
 
+## Módulo Cronogramas (limpeza programada + manutenção preventiva)
+Aba **Cronogramas** no mesmo site, com o mesmo login, fotos, modo offline e avisos.
+- **Agenda** (Hoje, Esta semana, Mês, Atrasadas): gerada sozinha a partir da frequência de cada tarefa.
+- **Plano**: cadastrar, editar, duplicar para vários equipamentos, pausar (com ou sem data), excluir/arquivar
+  e restaurar tarefas. Prévia das próximas 6 datas antes de salvar. Exportar e importar pela planilha (com conferência).
+- **Equipamentos e áreas**: cadastro, pausa, arquivo e ficha com tarefas e histórico com fotos.
+- **Alterações** (gerência): quem mudou o quê, quando, antes e depois.
+- Mudou frequência/datas: só as datas futuras ainda não registradas são recalculadas.
+- Reprogramar "Só esta data" (motivo obrigatório; o indicador usa a data original) ou "Esta e as próximas" (abre o plano).
+- Registro da execução: foto de como ficou obrigatória, certificado se terceirizada, problema com foto e texto/áudio.
+  Não pode ser editado, só comentado. Verificação da Qualidade quando a tarefa exigir (reprovada volta para atrasada).
+- Checklist diário da Limpeza e da Manutenção ganhou a pergunta respondida pelo sistema ("estão em dia?").
+- Permissões: gerência pode tudo; gestores de Limpeza e Manutenção editam as tarefas do próprio setor
+  (chave liga/desliga em Admin > Ajustes); Qualidade e Produção só visualizam.
+- Rotina de hora em hora (`ck_cr_rotina`, pg_cron): marca atrasadas e gera os avisos (tarefas do dia, máquina que vai parar,
+  atraso). Migrações `007` a `010`.
+
 ## Fase 2 (estrutura já pronta)
 - `ck_pendencias.referencia_externa`: para enviar pendências da Manutenção como chamado ao
   futuro app de manutenção.

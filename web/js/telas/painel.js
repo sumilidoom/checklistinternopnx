@@ -34,8 +34,10 @@ export async function render(main) {
       h('label', { class: 'campo' }, h('span', null, 'Até'), campoFim)),
     corpo);
 
-  main.append(fotos);
+  const cron = h('div');
+  main.append(cron, fotos);
   limpar(fotos, galeria(ini, fim));
+  blocoCronograma(cron, ini, fim);
   try {
     const d = await comMemoria(`painel:${ini}:${fim}`, async () => {
       const { data, error } = await sb.rpc('ck_painel', { p_ini: ini, p_fim: fim });
@@ -135,6 +137,26 @@ function grafico(d, ini, fim, corSetor) {
     });
   });
   return svg;
+}
+
+async function blocoCronograma(el, ini, fim) {
+  try {
+    const { data: r, error } = await sb.rpc('ck_cr_resumo', { p_ini: ini, p_fim: fim });
+    if (error) throw error;
+    const tipo = (t) => r.tipos.find((x) => x.tipo === t) || {};
+    const pct = (v) => (v === null || v === undefined ? '—' : `${v}%`);
+    limpar(el, h('div', { class: 'bloco' },
+      h('div', { class: 'secao-titulo', style: { marginTop: 0 } }, h('h2', { style: { margin: 0 } }, 'Cronogramas'), h('a', { href: '#/cronogramas' }, 'Abrir')),
+      h('div', { class: 'kpis', style: { marginTop: '12px' } },
+        h('div', null, h('span', null, 'Limpeza no prazo'), h('b', null, pct(tipo('limpeza').cumprimento))),
+        h('div', null, h('span', null, 'Preventiva no prazo'), h('b', null, pct(tipo('preventiva').cumprimento))),
+        h('div', { class: r.atrasadas ? 'ruim' : '' }, h('span', null, 'Atrasadas agora'), h('b', null, r.atrasadas)),
+        h('div', null, h('span', null, 'Reprogramações'), h('b', null, r.reprogramacoes)),
+        h('div', null, h('span', null, 'Aguardando Qualidade'), h('b', null, r.aguardando_verificacao))),
+      r.problemas.length ? [h('h3', { style: { marginTop: '16px' } }, 'Problemas encontrados nas execuções'),
+        h('div', { class: 'lista' }, r.problemas.map((p) => h('a', { class: 'item-ck atrasado', href: `#/cronogramas/ocorrencia/${p.ocorrencia_id}` },
+          h('div', { class: 'corpo' }, h('div', { class: 'nome' }, `${p.equip}: ${p.titulo}`), h('div', { class: 'detalhe' }, p.descricao || 'Ver áudio')))))] : null));
+  } catch { limpar(el); }
 }
 
 function galeria(ini, fim) {

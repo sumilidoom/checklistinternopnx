@@ -14,6 +14,8 @@ import * as alertas from './telas/alertas.js';
 import * as painel from './telas/painel.js';
 import * as relatorios from './telas/relatorios.js';
 import * as admin from './telas/admin.js';
+import * as cronogramas from './telas/cronogramas.js';
+import * as executar from './telas/executar.js';
 
 const app = document.getElementById('app');
 
@@ -29,6 +31,8 @@ const ROTAS = [
   { re: /^#\/painel$/, tela: painel, nav: 'painel', gerencia: true, largo: true },
   { re: /^#\/relatorios$/, tela: relatorios, nav: 'relatorios', gerencia: true, largo: true },
   { re: /^#\/admin(?:\/(\w+))?$/, tela: admin, nav: 'admin', gerencia: true, largo: true },
+  { re: /^#\/cronogramas(?:\/([\w-]+))?(?:\/([\w-]+))?$/, tela: cronogramas, nav: 'cronogramas', largo: true },
+  { re: /^#\/executar\/([\w-]+)$/, tela: executar, cheia: true },
 ];
 
 // [id, link, ícone, nome, grupo]
@@ -36,6 +40,7 @@ const NAV_GESTOR = [
   ['inicio', '#/inicio', 'hoje', 'Checklists de hoje', null],
   ['pendencias', '#/pendencias', 'pendencia', 'Pendências', null],
   ['historico', '#/historico', 'historico', 'Histórico do setor', null],
+  ['cronogramas', '#/cronogramas', 'cronograma', 'Cronogramas', null],
   ['alertas', '#/alertas', 'aviso', 'Avisos', null],
 ];
 const NAV_GERENCIA = [
@@ -43,11 +48,12 @@ const NAV_GERENCIA = [
   ['inicio', '#/inicio', 'hoje', 'Checklists de hoje', 'Acompanhamento'],
   ['pendencias', '#/pendencias', 'pendencia', 'Pendências', 'Acompanhamento'],
   ['historico', '#/historico', 'historico', 'Histórico', 'Acompanhamento'],
+  ['cronogramas', '#/cronogramas', 'cronograma', 'Cronogramas', 'Acompanhamento'],
   ['relatorios', '#/relatorios', 'relatorio', 'Relatórios', 'Gestão'],
   ['admin', '#/admin', 'admin', 'Cadastros', 'Gestão'],
   ['alertas', '#/alertas', 'aviso', 'Avisos', 'Gestão'],
 ];
-const NOMES_ROTA = { inicio: 'Checklists de hoje', pendencias: 'Pendências', historico: 'Histórico', alertas: 'Avisos', painel: 'Painel', relatorios: 'Relatórios', admin: 'Cadastros' };
+const NOMES_ROTA = { inicio: 'Checklists de hoje', pendencias: 'Pendências', historico: 'Histórico', alertas: 'Avisos', painel: 'Painel', relatorios: 'Relatórios', admin: 'Cadastros', cronogramas: 'Cronogramas' };
 
 let naoLidos = 0;
 let qtdFila = 0;
@@ -179,8 +185,9 @@ window.addEventListener('online', () => { estado.online = true; pintarSync(); })
 window.addEventListener('offline', () => { estado.online = false; pintarSync(); });
 window.addEventListener('ck-enviado', (e) => {
   const n = e.detail?.nota;
-  toast(n === null || n === undefined ? 'Checklist enviado.' : `Checklist enviado. Nota ${String(n).replace('.', ',')}.`);
-  if (/^#\/(inicio|historico)/.test(location.hash)) rotear();
+  if (e.detail?.rpc === 'ck_cr_registrar_execucao') toast(e.detail.no_prazo === false ? 'Tarefa registrada (com atraso).' : 'Tarefa registrada.');
+  else toast(n === null || n === undefined ? 'Checklist enviado.' : `Checklist enviado. Nota ${String(n).replace('.', ',')}.`);
+  if (/^#\/(inicio|historico|cronogramas)/.test(location.hash)) rotear();
 });
 window.addEventListener('ck-sessao-expirada', () => toast('Sua sessão expirou. Saia e entre de novo para enviar.', 6000));
 window.addEventListener('hashchange', rotear);

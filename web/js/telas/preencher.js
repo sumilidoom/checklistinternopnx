@@ -3,7 +3,7 @@
 import { estado, carregarBase, checklist, setorNome } from '../estado.js';
 import { rascunhos } from '../idb.js';
 import { enfileirar, sincronizar } from '../sync.js';
-import { urlAssinada } from '../supa.js';
+import { urlAssinada, sb } from '../supa.js';
 import { tirarFoto, novoGravador, urlBlob } from '../media.js';
 import { calcularNota, respostaEfetiva, dentroPadrao, NOME_SEMAFORO } from '../nota.js';
 import { h, limpar, toast, modal, verFoto, uuid, hojeISO } from '../ui.js';
@@ -39,6 +39,7 @@ const resp = (p) => (r.respostas[p.id] ||= { fotos: { problema: [], depois: [], 
 
 // ------------------------------------------------------------------ regras
 function falta(p) {
+  if (p.automatica) return null;
   const x = r.respostas[p.id];
   if (!x) return p.tipo === 'informativo' ? 'Digite o número' : p.tipo === 'numero' ? 'Digite o número' : 'Escolha uma resposta';
   if (p.tipo === 'informativo') return (x.valor_numerico === '' || x.valor_numerico == null) ? 'Digite o número' : null;
@@ -100,6 +101,10 @@ function telaPergunta(p) {
 
   if (p.mostra_pendencias) area.append(listaPendencias());
 
+  if (p.automatica) {
+    area.append(respostaAutomatica(p));
+    return area;
+  }
   if (p.tipo === 'ok_problema') {
     area.append(h('div', { class: 'respostas' },
       botaoResp(p, 'ok', '✅', 'Está OK'),
@@ -286,6 +291,29 @@ function blocoAudio(p, x) {
   return linha;
 }
 
+// pergunta respondida pelo sistema: confere o cronograma (limpezas/preventivas atrasadas)
+function respostaAutomatica(p) {
+  const caixa = h('div', { class: 'auto-resp' }, h('p', { class: 'suave' }, 'Conferindo o cronograma…'));
+  const y = resp(p);
+  y.auto = true;
+  const tipo = p.automatica === 'cr_limpeza' ? 'limpeza' : 'preventiva';
+  const desenhar = (lista) => {
+    if (lista === null) {
+      y.resposta = null;
+      return limpar(caixa, h('div', { class: 'classificacao' }, 'Sem internet: o sistema confere quando o checklist for enviado.'));
+    }
+    y.resposta = lista.length ? 'problema' : 'ok';
+    limpar(caixa,
+      h('div', { class: `classificacao ${lista.length ? 'fora' : 'dentro'}` }, lista.length ? `${lista.length} atrasada(s) no cronograma` : 'Tudo em dia no cronograma'),
+      lista.length ? h('ul', { class: 'lista-auto' }, lista.map((x) => h('li', null, h('b', null, x.titulo), ` (${x.equip}, prevista ${String(x.data).split('-').reverse().join('/')})`))) : null,
+      h('p', { class: 'suave pequeno' }, 'Respondido pelo sistema. Não precisa fazer nada aqui.'));
+    salvar(); atualizarFatias();
+  };
+  if (!navigator.onLine) desenhar(null);
+  else sb.rpc('ck_cr_atrasadas_tipo', { p_tipo: tipo }).then(({ data, error }) => desenhar(error ? null : data || [])).catch(() => desenhar(null));
+  return caixa;
+}
+
 function listaPendencias() {
   const caixa = h('div', { class: 'bloco' }, h('p', { class: 'suave' }, 'Carregando pendências…'));
   carregarPendenciasSetor(ck.setor_id).then((lista) => {
@@ -383,7 +411,8 @@ function telaResumo() {
       perguntas().map((p, i) => {
         const x = r.respostas[p.id];
         const e = completa(p) ? respostaEfetiva(p, x) : null;
-        const marca = h('span', { class: `marca ${e === 'ok' || e === 'problema' ? e : !e ? 'falta' : ''}` }, ic({ ok: 'ok', problema: 'problema', na: 'na', info: 'numero' }[e] || 'alerta', 15));
+        const marca = (!e && p.automatica) ? h('span', { class: 'marca' }, ic('nuvem', 15))
+          : h('span', { class: `marca ${e === 'ok' || e === 'problema' ? e : !e ? 'falta' : ''}` }, ic({ ok: 'ok', problema: 'problema', na: 'na', info: 'numero' }[e] || 'alerta', 15));
         const valor = (p.tipo !== 'ok_problema' && x && x.valor_numerico != null) ? ` ${String(x.valor_numerico).replace('.', ',')} ${p.unidade || ''}` : '';
         return h('button', { class: 'linha-resp', style: { width: '100%', background: 'none', border: 0, borderBottom: '1px solid var(--linha)', textAlign: 'left', cursor: 'pointer' }, onclick: () => irPara(i) },
           marca,
@@ -401,6 +430,7 @@ async function enviar() {
   const respostas = perguntas().map((p) => {
     const x = r.respostas[p.id];
     const e = respostaEfetiva(p, x);
+    if (p.automatica) return { pergunta_id: p.id, resposta: null, fotos: [] };
     const base = { pergunta_id: p.id, resposta: e === 'info' ? null : e, valor_numerico: x.valor_numerico ?? null, fotos: [] };
     if (e === 'na') base.valor_numerico = null;
     if (e === 'ok' && p.foto_obrigatoria === 'sempre') {

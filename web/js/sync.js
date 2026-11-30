@@ -23,6 +23,20 @@ function erroDeRede(e) {
   return !navigator.onLine || /fetch|network|Load failed|timeout|ECONN|502|503|504/i.test(m);
 }
 
+// troca as chaves locais dos arquivos pelos caminhos no Storage:
+// { chave } -> { url } e { xxx_chave } -> { xxx_url }
+function trocarChaves(v, caminhoDe) {
+  if (Array.isArray(v)) return v.map((x) => trocarChaves(x, caminhoDe));
+  if (!v || typeof v !== 'object' || v instanceof Blob) return v;
+  const novo = {};
+  for (const [k, x] of Object.entries(v)) {
+    if (k === 'chave') novo.url = caminhoDe[x] || null;
+    else if (k.endsWith('_chave')) novo[k.slice(0, -6) + '_url'] = x ? caminhoDe[x] || null : null;
+    else novo[k] = trocarChaves(x, caminhoDe);
+  }
+  return novo;
+}
+
 export async function sincronizar() {
   if (rodando || !navigator.onLine) return;
   rodando = true;
@@ -32,28 +46,22 @@ export async function sincronizar() {
       if (item.erro && !item.tentarDeNovo) continue; // erro de regra: espera o gestor ver
       try {
         // 1) sobe fotos e áudios que ainda não subiram
+        const pasta = item.pasta || `${item.setor_id}/${item.id}`;
         for (const arq of item.arquivos) {
           if (arq.caminho) continue;
-          const caminho = `${item.setor_id}/${item.id}/${arq.chave}.${extensao(arq.blob)}`;
+          const caminho = `${pasta}/${arq.chave}.${extensao(arq.blob)}`;
           await enviarArquivo(caminho, arq.blob);
           arq.caminho = caminho;
           await fila.put(item);
         }
         // 2) troca as chaves dos arquivos pelos caminhos no Storage
         const caminhoDe = Object.fromEntries(item.arquivos.map((a) => [a.chave, a.caminho]));
-        const payload = {
-          ...item.payload,
-          respostas: item.payload.respostas.map((r) => ({
-            ...r,
-            audio_url: r.audio_chave ? caminhoDe[r.audio_chave] : null,
-            fotos: (r.fotos || []).map((f) => ({ tipo: f.tipo, url: caminhoDe[f.chave] })),
-          })),
-        };
+        const payload = trocarChaves(item.payload, caminhoDe);
         // 3) grava no banco (valida e calcula a nota)
-        const { data, error } = await sb.rpc('ck_enviar_execucao', { p: payload });
+        const { data, error } = await sb.rpc(item.rpc || 'ck_enviar_execucao', { p: payload });
         if (error) throw error;
         await fila.del(item.id);
-        window.dispatchEvent(new CustomEvent('ck-enviado', { detail: { id: item.id, nome: item.nome, ...data } }));
+        window.dispatchEvent(new CustomEvent('ck-enviado', { detail: { id: item.id, nome: item.nome, rpc: item.rpc, ...data } }));
       } catch (e) {
         if (erroDeRede(e)) break; // sem internet: tenta depois
         if (/jwt|token|401/i.test(e.message || '')) { window.dispatchEvent(new Event('ck-sessao-expirada')); break; }

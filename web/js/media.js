@@ -22,6 +22,23 @@ export function tirarFoto() {
   });
 }
 
+// Escolhe foto ou PDF (certificado/laudo); foto é comprimida, PDF vai como está
+export function escolherArquivo(accept = 'image/*,application/pdf') {
+  return new Promise((ok) => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = accept; input.style.display = 'none';
+    input.addEventListener('change', async () => {
+      const arq = input.files && input.files[0];
+      input.remove();
+      if (!arq) return ok(null);
+      if (arq.type.startsWith('image/')) { try { return ok(await comprimir(arq)); } catch { return ok(arq); } }
+      ok(arq);
+    });
+    document.body.append(input);
+    input.click();
+  });
+}
+
 export async function comprimir(arquivo) {
   const img = await carregarImagem(arquivo);
   let { width: w, height: h } = img;
@@ -75,6 +92,7 @@ export async function novoGravador() {
 
 export function extensao(blob) {
   const t = blob.type || '';
+  if (t.includes('pdf')) return 'pdf';
   if (t.includes('jpeg')) return 'jpg';
   if (t.includes('png')) return 'png';
   if (t.includes('mp4')) return 'm4a';

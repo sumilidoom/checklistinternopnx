@@ -305,10 +305,31 @@ async function erroDaFuncao(error) {
 async function abaAjustes(corpo) {
   const { data, error } = await sb.from('ck_config').select('*').order('chave');
   if (error) throw error;
+  const cfg = Object.fromEntries(data.map((c) => [c.chave, c.valor]));
+  const ckGestor = h('input', { type: 'checkbox', checked: cfg.cr_gestor_pode_editar !== 'false' });
+  let motivos = [];
+  try { motivos = JSON.parse(cfg.cr_motivos_reprogramacao || '[]'); } catch { motivos = []; }
+  const txtMotivos = h('textarea', { rows: 6 }); txtMotivos.value = motivos.join('\n');
+  const salvarCfg = async (chave, valor) => {
+    const { error: e } = await sb.from('ck_config').update({ valor }).eq('chave', chave);
+    if (e) return toast(msgErro(e));
+    toast('Salvo.');
+  };
   limpar(corpo,
     h('div', { class: 'bloco' },
+      h('h2', null, 'Cronogramas'),
+      h('label', { class: 'check' }, ckGestor, 'Gestores de Limpeza e Manutenção podem adicionar e editar as tarefas do próprio setor'),
+      h('p', { class: 'suave pequeno' }, 'Desligado: só a gerência mexe no plano. Pausar, arquivar e excluir são sempre só da gerência.'),
+      h('button', { class: 'btn sec peq', onclick: () => salvarCfg('cr_gestor_pode_editar', ckGestor.checked ? 'true' : 'false') }, 'Salvar'),
+      h('label', { class: 'campo', style: { marginTop: '18px' } }, h('span', null, 'Motivos para reprogramar (um por linha)'), txtMotivos),
+      h('button', { class: 'btn sec peq', onclick: () => {
+        const lista = txtMotivos.value.split('\n').map((x) => x.trim()).filter(Boolean);
+        if (!lista.length) return toast('Deixe pelo menos um motivo.');
+        salvarCfg('cr_motivos_reprogramacao', JSON.stringify(lista));
+      } }, 'Salvar motivos')),
+    h('div', { class: 'bloco' },
       h('h2', null, 'Prazos e avisos'),
-      data.map((c) => {
+      data.filter((c) => !['cr_gestor_pode_editar', 'cr_motivos_reprogramacao'].includes(c.chave)).map((c) => {
         const v = h('input', { type: 'number', min: 1, value: c.valor });
         return h('div', { class: 'admin-perg' },
           h('div', { class: 'txt' }, c.descricao || c.chave),
