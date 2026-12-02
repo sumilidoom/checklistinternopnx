@@ -23,6 +23,7 @@ supabase/
     011_envio_e_questionarios.sql   regras de envio (completude, limite de hora, 1 por período) + questionários
     012_pendencias_comentarios.sql  trilha de pendências, reatribuir, prazo com motivo, aviso de comentário
     013_push_e_storage.sql          push confiável e evidências protegidas
+    014_areas_aspectos_inspecao.sql áreas, aspectos, inspeção da Qualidade e resultados
   tests/database/            testes do banco (pgTAP): supabase test db
   functions/
     ck-admin-usuarios/       cria usuários e redefine PIN (só gerência)
@@ -41,8 +42,8 @@ de outros sistemas (ex.: `epi_*` do Estoque PI) sem conflito.
 ### 1. Banco de dados
 No Supabase, abra **SQL Editor** e rode, nesta ordem:
 `001_tabelas.sql`, `002_seguranca.sql`, `003_regras.sql`, `004_seed_checklists.sql` e depois as migrações
-`006` a `009`, `011`, `012` e `013` (a `005` e a `010` são os agendamentos, passo 3). A `011` substitui a função de
-envio das migrações `003` e `009`: sempre vale a mais nova.
+`006` a `009` e `011` a `014` (a `005` e a `010` são os agendamentos, passo 3). A `014` substitui a função de
+envio das migrações `003`, `009` e `011`: sempre vale a mais nova. **Aplique as migrações antes de publicar o app.**
 
 ### 2. Edge Functions
 Com o [Supabase CLI](https://supabase.com/docs/guides/cli) instalado, na pasta do repositório:
@@ -96,6 +97,27 @@ A cada `git push` na `main`, o Cloudflare publica a nova versão. Ao mudar arqui
   0,2 a 2,0 mg/L, preventivas 90%.
 - **Fotos "Assim é o certo":** cadastre em cada pergunta pelo Admin.
 - **Prazos das pendências:** Admin > Ajustes (24 h crítico, 72 h demais).
+
+## Inspeção da Qualidade por área e aspecto
+A Qualidade inspeciona cada **área** (Pão, Salgado, Confeitaria/Bolos, Estoque geral, Expedição) avaliando quatro
+**aspectos** (Limpeza, Organização, Manutenção, Produção). Áreas, aspectos e perguntas são editáveis no Admin.
+- **Início** (para a Qualidade e a gerência): um cartão por área, com a última nota de cada aspecto. Tocar no cartão abre a
+  inspeção daquela área. As perguntas são agrupadas por aspecto, e há perguntas que valem só para algumas áreas
+  (ex.: temperatura dos cremes só na Confeitaria; congelados no Estoque e na Expedição).
+- Cada pergunta é **Conforme / Não conforme / Não se aplica**. Não conformidade pede descrição (texto ou áudio) e foto e
+  **vira pendência** para o setor responsável pelo aspecto (padrão: Limpeza -> Limpeza; Manutenção -> Manutenção;
+  Organização e Produção -> Produção). A Qualidade pode escolher outro setor na hora. Quem inspeciona não "resolve na hora".
+- A inspeção tem **nota geral e uma nota por aspecto** (mesma regra: item crítico não conforme limita a 74).
+- **Resultados das áreas** (menu, para todos os usuários): matriz áreas x aspectos com a média do período, pendências em
+  aberto por célula, pontos de atenção, evolução por área e últimas inspeções. A gerência vê o mesmo mapa no Painel.
+  Setores avaliados (Limpeza, Manutenção, Produção) acompanham como a Qualidade avaliou o aspecto deles.
+- **Pendências** podem ser filtradas por área e aspecto; o título já traz "Área · Aspecto".
+- **Periodicidade** (Admin > Checklists, inspeções e questionários > Editar a inspeção): "sempre que a Qualidade inspecionar"
+  (padrão, sem exigir nada), ou uma inspeção por área por dia, semana ou mês. Com periodicidade, uma área não inspecionada
+  no prazo gera aviso para a Qualidade e, depois, para a gerência, e o servidor aceita só uma inspeção por área no período.
+- As perguntas iniciais são **provisórias**: ajuste em Admin > Checklists, inspeções e questionários > Perguntas.
+  Os checklists dos setores (Produção, Qualidade, Manutenção e Limpeza) continuam existindo; desmarque "Ativo" nos que
+  não fizerem mais sentido.
 
 ## Questionários
 Além dos checklists (com dia, horário, nota e pendências), a gerência cria **questionários**: formulários avulsos para
@@ -166,8 +188,8 @@ próprio setor; a gerência vê todos.
 
 ## Testes
 ```bash
-npm test             # app: regras de nota, rascunho, chaves VAPID (Node 20+)
-supabase test db     # banco: envio, questionários, pendências, comentários, Storage (precisa do Supabase CLI e Docker)
+npm test             # app: regras de nota (inclusive por aspecto), rascunho, chaves VAPID (Node 20+)
+supabase test db     # banco: envio, questionários, inspeção por área, pendências, comentários, Storage (precisa do Supabase CLI e Docker)
 ```
 Os testes do banco ficam em `supabase/tests/database/`. A cada `git push` o GitHub Actions roda os dois
 (`.github/workflows/testes.yml`).

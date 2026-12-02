@@ -17,13 +17,14 @@ import * as admin from './telas/admin.js';
 import * as cronogramas from './telas/cronogramas.js';
 import * as executar from './telas/executar.js';
 import * as temperaturas from './telas/temperaturas.js';
+import * as resultados from './telas/resultados.js';
 
 const app = document.getElementById('app');
 
 // ---------------------------------------------------------------- rotas
 const ROTAS = [
   { re: /^#\/inicio$/, tela: inicio, nav: 'inicio' },
-  { re: /^#\/preencher\/([\w-]+)$/, tela: preencher, cheia: true },
+  { re: /^#\/preencher\/([\w-]+)(?:\/([\w-]+))?$/, tela: preencher, cheia: true },
   { re: /^#\/pendencias$/, tela: pendencias, nav: 'pendencias' },
   { re: /^#\/pendencias\/([\w-]+)$/, tela: pendencias, nav: 'pendencias' },
   { re: /^#\/historico$/, tela: historico, nav: 'historico' },
@@ -33,13 +34,15 @@ const ROTAS = [
   { re: /^#\/relatorios$/, tela: relatorios, nav: 'relatorios', gerencia: true, largo: true },
   { re: /^#\/admin(?:\/(\w+))?$/, tela: admin, nav: 'admin', gerencia: true, largo: true },
   { re: /^#\/cronogramas(?:\/([\w-]+))?(?:\/([\w-]+))?$/, tela: cronogramas, nav: 'cronogramas', largo: true },
+  { re: /^#\/resultados$/, tela: resultados, nav: 'resultados', largo: true },
   { re: /^#\/temperaturas$/, tela: temperaturas, nav: 'temperaturas', largo: true },
   { re: /^#\/executar\/([\w-]+)$/, tela: executar, cheia: true },
 ];
 
 // [id, link, ícone, nome, grupo]
 const NAV_GESTOR = [
-  ['inicio', '#/inicio', 'hoje', 'Checklists de hoje', null],
+  ['inicio', '#/inicio', 'hoje', 'Início', null],
+  ['resultados', '#/resultados', 'painel', 'Resultados das áreas', null],
   ['pendencias', '#/pendencias', 'pendencia', 'Pendências', null],
   ['historico', '#/historico', 'historico', 'Histórico do setor', null],
   ['cronogramas', '#/cronogramas', 'cronograma', 'Cronogramas', null],
@@ -48,7 +51,8 @@ const NAV_GESTOR = [
 ];
 const NAV_GERENCIA = [
   ['painel', '#/painel', 'painel', 'Painel', 'Acompanhamento'],
-  ['inicio', '#/inicio', 'hoje', 'Checklists de hoje', 'Acompanhamento'],
+  ['resultados', '#/resultados', 'painel', 'Resultados das áreas', 'Acompanhamento'],
+  ['inicio', '#/inicio', 'hoje', 'Início', 'Acompanhamento'],
   ['pendencias', '#/pendencias', 'pendencia', 'Pendências', 'Acompanhamento'],
   ['historico', '#/historico', 'historico', 'Histórico', 'Acompanhamento'],
   ['cronogramas', '#/cronogramas', 'cronograma', 'Cronogramas', 'Acompanhamento'],
@@ -57,7 +61,7 @@ const NAV_GERENCIA = [
   ['admin', '#/admin', 'admin', 'Cadastros', 'Gestão'],
   ['alertas', '#/alertas', 'aviso', 'Avisos', 'Gestão'],
 ];
-const NOMES_ROTA = { inicio: 'Checklists de hoje', pendencias: 'Pendências', historico: 'Histórico', alertas: 'Avisos', painel: 'Painel', relatorios: 'Relatórios', admin: 'Cadastros', cronogramas: 'Cronogramas', temperaturas: 'Temperaturas' };
+const NOMES_ROTA = { inicio: 'Início', resultados: 'Resultados das áreas', pendencias: 'Pendências', historico: 'Histórico', alertas: 'Avisos', painel: 'Painel', relatorios: 'Relatórios', admin: 'Cadastros', cronogramas: 'Cronogramas', temperaturas: 'Temperaturas' };
 
 let naoLidos = 0;
 let qtdFila = 0;
@@ -205,8 +209,9 @@ window.addEventListener('ck-enviado', (e) => {
   const n = e.detail?.nota;
   if (e.detail?.rpc === 'ck_cr_registrar_execucao') toast(e.detail.no_prazo === false ? 'Tarefa registrada (com atraso).' : 'Tarefa registrada.');
   else if (e.detail?.questionario) toast('Questionário enviado. Obrigado!');
+  else if (e.detail?.inspecao) toast(n === null || n === undefined ? 'Inspeção enviada.' : `Inspeção enviada. Nota ${String(n).replace('.', ',')}.`);
   else toast(n === null || n === undefined ? 'Checklist enviado.' : `Checklist enviado. Nota ${String(n).replace('.', ',')}.`);
-  if (/^#\/(inicio|historico|cronogramas)/.test(location.hash)) rotear();
+  if (/^#\/(inicio|historico|cronogramas|resultados)/.test(location.hash)) rotear();
 });
 window.addEventListener('ck-sessao-expirada', () => toast('Sua sessão expirou. Saia e entre de novo para enviar.', 6000));
 window.addEventListener('hashchange', rotear);

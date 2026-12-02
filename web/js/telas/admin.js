@@ -1,11 +1,11 @@
 // Admin da Gerência: cadastros sem precisar de código
 import { sb, msgErro, enviarArquivo, urlAssinada } from '../supa.js';
-import { estado, carregarBase, setorNome } from '../estado.js';
+import { estado, carregarBase, setorNome, aspectoNome, areaNome } from '../estado.js';
 import { tirarFoto } from '../media.js';
 import { ic } from '../icones.js';
 import { h, limpar, toast, modal, confirmar, hhmm, uuid, NOMES_DIAS } from '../ui.js';
 
-const ABAS = [['checklists', 'Checklists e questionários'], ['setores', 'Setores'], ['usuarios', 'Usuários'], ['ajustes', 'Ajustes']];
+const ABAS = [['checklists', 'Checklists, inspeções e questionários'], ['areas', 'Áreas e aspectos'], ['setores', 'Setores'], ['usuarios', 'Usuários'], ['ajustes', 'Ajustes']];
 let main, abertoChecklist = null;
 
 export async function render(el, [aba = 'checklists']) {
@@ -18,12 +18,13 @@ export async function render(el, [aba = 'checklists']) {
       role: 'tab', 'aria-selected': aba === id ? 'true' : 'false', onclick: () => { abertoChecklist = null; location.hash = `#/admin/${id}`; },
     }, nome))),
     corpo);
-  await ({ checklists: abaChecklists, setores: abaSetores, usuarios: abaUsuarios, ajustes: abaAjustes }[aba] || abaChecklists)(corpo);
+  await ({ checklists: abaChecklists, areas: abaAreas, setores: abaSetores, usuarios: abaUsuarios, ajustes: abaAjustes }[aba] || abaChecklists)(corpo);
 }
 
 const recarregar = async () => { await carregarBase({ forcar: true }).catch(() => {}); render(main, [location.hash.split('/')[2] || 'checklists']); };
 const campo = (rotulo, input, dica) => h('label', { class: 'campo' }, h('span', null, rotulo), input, dica ? h('small', { class: 'suave' }, dica) : null);
 const FREQ = { diario: 'Diário', semanal: 'Semanal', mensal: 'Mensal' };
+const FREQ_INSP = { avulso: 'Sempre que a Qualidade inspecionar (sem exigir periodicidade)', diario: 'Uma inspeção por área por dia', semanal: 'Uma inspeção por área por semana', mensal: 'Uma inspeção por área por mês' };
 const TIPO = {
   ok_problema: 'Está OK / Tem problema', numero: 'Número com padrão', informativo: 'Número só para registro',
   texto: 'Resposta escrita (texto livre)', escolha: 'Escolher uma opção', multipla: 'Marcar várias opções', escala: 'Nota em escala (1 a 5 ou 1 a 10)',
@@ -39,17 +40,20 @@ async function abaChecklists(corpo) {
   limpar(corpo,
     h('div', { class: 'acoes', style: { marginTop: 0 } },
       h('button', { class: 'btn', onclick: () => formChecklist({}, 'checklist') }, '+ Novo checklist'),
-      h('button', { class: 'btn sec', onclick: () => formChecklist({}, 'questionario') }, '+ Novo questionário')),
-    h('p', { class: 'suave pequeno' }, 'Checklist: tem dia e horário, nota e pendências. Questionário: formulário avulso para coletar respostas (texto, escolhas, notas), sem horário, que os usuários preenchem quando quiserem.'),
+      h('button', { class: 'btn sec', onclick: () => formChecklist({}, 'questionario') }, '+ Novo questionário'),
+      h('button', { class: 'btn sec', onclick: () => formChecklist({}, 'inspecao') }, '+ Nova inspeção')),
+    h('p', { class: 'suave pequeno' }, 'Checklist: tem dia e horário, nota e pendências. Inspeção: a Qualidade avalia uma área por vez, em vários aspectos, com nota por aspecto. Questionário: formulário avulso para coletar respostas (texto, escolhas, notas), sem horário, que os usuários preenchem quando quiserem.'),
     estado.setores.map((s) => {
       const meus = cks.filter((c) => c.setor_id === s.id);
       return h('div', { class: 'bloco' },
         h('h2', null, s.nome),
         meus.length ? meus.map((c) => h('div', { class: `admin-perg ${c.ativo ? '' : 'inativa'}` },
           h('div', { class: 'txt' },
-            h('b', null, c.nome), c.tipo === 'questionario' ? h('span', { class: 'etiqueta neutra', style: { marginLeft: '.5rem' } }, 'Questionário') : null,
+            h('b', null, c.nome), c.tipo !== 'checklist' ? h('span', { class: 'etiqueta neutra', style: { marginLeft: '.5rem' } }, c.tipo === 'inspecao' ? 'Inspeção' : 'Questionário') : null,
             h('div', { class: 'suave pequeno' }, c.tipo === 'questionario'
               ? `Avulso${c.valido_ate ? `, até ${c.valido_ate.split('-').reverse().join('/')}` : ', sem data final'}. ${c.perguntas.filter((p) => p.ativo).length} perguntas ativas.${c.ativo ? '' : ' Desativado.'}`
+              : c.tipo === 'inspecao'
+              ? `${c.frequencia === 'avulso' ? 'Sempre que a Qualidade inspecionar' : `Uma por área ${{ diario: 'por dia', semanal: 'por semana', mensal: 'por mês' }[c.frequencia]}, ${c.dias_semana.map((d) => NOMES_DIAS[d]).join(' ')} até ${hhmm(c.janela_fim)}`}. ${c.perguntas.filter((p) => p.ativo).length} perguntas ativas.${c.ativo ? '' : ' Desativada.'}`
               : `${FREQ[c.frequencia]}, ${c.dias_semana.map((d) => NOMES_DIAS[d]).join(' ')}, das ${hhmm(c.janela_inicio)} às ${hhmm(c.janela_fim)}. ${c.perguntas.filter((p) => p.ativo).length} perguntas ativas. Versão ${c.versao}.`)),
           h('button', { class: 'btn sec peq', onclick: () => formChecklist(c) }, 'Editar'),
           h('button', { class: 'btn sec peq', onclick: () => duplicarChecklist(c) }, 'Duplicar'),
@@ -61,13 +65,14 @@ async function abaChecklists(corpo) {
 function formChecklist(c = {}, tipoNovo = 'checklist') {
   const tipo = c.tipo || tipoNovo;
   const questionario = tipo === 'questionario';
-  const rotulo = questionario ? 'questionário' : 'checklist';
+  const inspecao = tipo === 'inspecao';
+  const rotulo = questionario ? 'questionário' : inspecao ? 'inspeção' : 'checklist';
   modal((fechar) => {
     const nome = h('input', { type: 'text', value: c.nome || '' });
     const setor = h('select', null, estado.setores.map((s) => h('option', { value: s.id, selected: c.setor_id === s.id }, s.nome)));
-    const descricao = h('textarea', { rows: 2, placeholder: 'Para que serve este questionário (aparece na tela inicial)' }); descricao.value = c.descricao || '';
+    const descricao = h('textarea', { rows: 2, placeholder: 'Para que serve (aparece na tela inicial)' }); descricao.value = c.descricao || '';
     const validoAte = h('input', { type: 'date', value: c.valido_ate || '' });
-    const freq = h('select', null, Object.entries(FREQ).map(([v, n]) => h('option', { value: v, selected: (c.frequencia || 'diario') === v }, n)));
+    const freq = h('select', null, Object.entries(inspecao ? FREQ_INSP : FREQ).map(([v, n]) => h('option', { value: v, selected: (c.frequencia || (inspecao ? 'avulso' : 'diario')) === v }, n)));
     const ini = h('input', { type: 'time', value: hhmm(c.janela_inicio) || '06:00' });
     const fim = h('input', { type: 'time', value: hhmm(c.janela_fim) || '18:00' });
     const ordem = h('input', { type: 'number', value: c.ordem ?? 0 });
@@ -80,7 +85,7 @@ function formChecklist(c = {}, tipoNovo = 'checklist') {
       h('h2', null, c.id ? `Editar ${rotulo}` : `Novo ${rotulo}`), msg,
       campo('Nome', nome), campo('Setor', setor, questionario ? 'O setor que vê as respostas. Use "Duplicar" para oferecer o mesmo questionário a outros setores.' : null),
       questionario ? [campo('Descrição', descricao), campo('Pode ser respondido até', validoAte, 'Vazio = sem data final')]
-        : [campo('Frequência', freq),
+        : [inspecao ? campo('Descrição', descricao) : null, campo(inspecao ? 'Periodicidade' : 'Frequência', freq, inspecao ? 'Com periodicidade, o sistema avisa quando uma área não foi inspecionada no prazo (usa os dias e o horário abaixo).' : null),
           h('div', { class: 'linha-campos' }, campo('Janela: início', ini), campo('Janela: fim', fim)),
           h('div', { class: 'campo' }, h('span', { style: { fontWeight: 700 } }, 'Dias'), dias)],
       campo('Ordem na tela', ordem),
@@ -98,7 +103,8 @@ function formChecklist(c = {}, tipoNovo = 'checklist') {
             Object.assign(reg, { tipo: 'questionario', frequencia: 'avulso', janela_inicio: '00:00', janela_fim: '23:59', dias_semana: [0, 1, 2, 3, 4, 5, 6],
               descricao: descricao.value.trim() || null, valido_ate: validoAte.value || null });
           } else {
-            Object.assign(reg, { tipo: 'checklist', frequencia: freq.value, janela_inicio: ini.value, janela_fim: fim.value, dias_semana: [...diasSel].sort() });
+            Object.assign(reg, { tipo: inspecao ? 'inspecao' : 'checklist', frequencia: freq.value, janela_inicio: ini.value, janela_fim: fim.value, dias_semana: [...diasSel].sort(),
+              descricao: inspecao ? descricao.value.trim() || null : null });
           }
           if (c.id) { delete reg.tipo; } // o tipo não muda depois de criado
           const { error } = c.id ? await sb.from('ck_checklists').update(reg).eq('id', c.id) : await sb.from('ck_checklists').insert(reg);
@@ -171,7 +177,9 @@ async function telaPerguntas(corpo, checklistId) {
         h('button', { 'aria-label': 'Descer', disabled: i === pergs.length - 1, onclick: () => mover(i, 1) }, '▼')),
       h('div', { class: 'txt' },
         h('div', null, h('b', null, `${i + 1}. `), p.texto),
-        h('div', { class: 'suave pequeno' }, [TIPO[p.tipo], TIPOS_Q.includes(p.tipo) ? (p.obrigatoria === false ? 'opcional' : 'obrigatória') : null,
+        h('div', { class: 'suave pequeno' }, [c.tipo === 'inspecao' ? `Aspecto: ${aspectoNome(p.aspecto_id)}` : null,
+          c.tipo === 'inspecao' ? (p.area_ids?.length ? `só em ${p.area_ids.map(areaNome).join(', ')}` : 'todas as áreas') : null,
+          TIPO[p.tipo], TIPOS_Q.includes(p.tipo) ? (p.obrigatoria === false ? 'opcional' : 'obrigatória') : null,
           p.tipo === 'escolha' || p.tipo === 'multipla' ? `${(p.opcoes || []).length} opções` : null,
           p.tipo !== 'informativo' && !TIPOS_Q.includes(p.tipo) ? `peso ${p.peso}` : null, p.critico ? 'crítico' : null,
           p.permite_na ? 'aceita "Não usamos hoje"' : null, p.foto_obrigatoria === 'sempre' ? 'foto sempre' : null,
@@ -208,6 +216,19 @@ function formPergunta(c, p, depois) {
     opcoesTxt.value = Array.isArray(p.opcoes) ? p.opcoes.join('\n') : '';
     const escalaSel = h('select', null, [[5, '1 a 5'], [10, '1 a 10']].map(([v, n]) => h('option', { value: v, selected: Number(p.valor_max || 5) === v }, n)));
     const obrig = h('input', { type: 'checkbox', checked: p.obrigatoria !== false });
+    // inspeção: a pergunta pertence a um aspecto e pode valer só para algumas áreas
+    const insp = c.tipo === 'inspecao';
+    const aspSel = h('select', null, estado.aspectos.filter((a) => a.ativo || a.id === p.aspecto_id).map((a) => h('option', { value: a.id, selected: p.aspecto_id === a.id }, a.nome)));
+    const areasEsc = new Set(p.area_ids || []);
+    const todasAreas = h('input', { type: 'checkbox', checked: !(p.area_ids || []).length });
+    const listaAreas = h('div', { class: 'dias' }, estado.areas.filter((a) => a.ativo || areasEsc.has(a.id)).map((a) => h('label', null,
+      h('input', { type: 'checkbox', checked: areasEsc.has(a.id), onchange: (e) => (e.target.checked ? areasEsc.add(a.id) : areasEsc.delete(a.id)) }), a.nome)));
+    listaAreas.classList.toggle('oculto', todasAreas.checked);
+    todasAreas.addEventListener('change', () => listaAreas.classList.toggle('oculto', todasAreas.checked));
+    const blocoInsp = insp ? h('div', null,
+      campo('Aspecto', aspSel, 'Limpeza, Organização, Manutenção ou Produção: define a nota e quem resolve por padrão.'),
+      h('label', { class: 'check' }, todasAreas, 'Vale para todas as áreas'),
+      listaAreas) : null;
     const camposOpcoes = h('div', null, campo('Opções de resposta', opcoesTxt, 'Pelo menos duas. Quem responde escolhe entre elas.'));
     const camposEscala = h('div', null, campo('Escala', escalaSel, '1 = pior, o maior número = melhor'));
     const linhaObrig = h('label', { class: 'check' }, obrig, 'Resposta obrigatória (desmarque para permitir pular)');
@@ -241,6 +262,7 @@ function formPergunta(c, p, depois) {
       campo('Pergunta', texto, 'Uma coisa por pergunta, sem siglas.'),
       campo('Como conferir', como),
       campo('Bloco', bloco),
+      blocoInsp,
       campo('Tipo', tipo),
       camposNumero, camposOpcoes, camposEscala, linhaObrig,
       ...(() => {
@@ -275,6 +297,8 @@ function formPergunta(c, p, depois) {
             return limpar(msg, h('div', { class: 'erro-msg' }, 'Pergunta de número com padrão precisa de mínimo ou máximo.'));
           }
           const ehQ = TIPOS_Q.includes(tipo.value);
+          if (insp && !aspSel.value) return limpar(msg, h('div', { class: 'erro-msg' }, 'Escolha o aspecto da pergunta.'));
+          if (insp && !todasAreas.checked && !areasEsc.size) return limpar(msg, h('div', { class: 'erro-msg' }, 'Marque pelo menos uma área, ou use "Vale para todas as áreas".'));
           let opcoes = null;
           if (['escolha', 'multipla'].includes(tipo.value)) {
             opcoes = [...new Set(opcoesTxt.value.split('\n').map((x) => x.trim()).filter(Boolean))];
@@ -291,6 +315,8 @@ function formPergunta(c, p, depois) {
               valor_max: tipo.value === 'numero' ? num(vmax.value) : tipo.value === 'escala' ? Number(escalaSel.value) : null,
               texto_padrao: tipo.value === 'numero' ? padrao.value.trim() || null : null,
               opcoes, obrigatoria: ehQ ? obrig.checked : true,
+              aspecto_id: insp ? aspSel.value : (p.aspecto_id ?? null),
+              area_ids: insp && !todasAreas.checked && areasEsc.size ? [...areasEsc] : null,
               peso: ehQ ? 1 : Number(peso.value), critico: ehQ ? false : critico.checked, permite_na: ehQ ? false : na.checked,
               foto_obrigatoria: ehQ || tipo.value === 'informativo' ? 'nunca' : foto.value, mostra_pendencias: ehQ ? false : pend.checked, ativo: ativo.checked,
               foto_referencia_url: fotoRef,
@@ -304,6 +330,51 @@ function formPergunta(c, p, depois) {
           }
         } }, 'Salvar')));
   });
+}
+
+// ================================================================== ÁREAS E ASPECTOS
+const slug = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+async function abaAreas(corpo) {
+  const [{ data: areas, error }, { data: aspectos, error: e2 }] = await Promise.all([
+    sb.from('ck_areas').select('*').order('ordem'), sb.from('ck_aspectos').select('*').order('ordem'),
+  ]);
+  if (error || e2) throw error || e2;
+  const salvar = async (tabela, id, reg) => {
+    const { error: e } = id ? await sb.from(tabela).update(reg).eq('id', id) : await sb.from(tabela).insert({ ...reg, codigo: slug(reg.nome) });
+    if (e) return toast(/duplicate|unique/i.test(e.message) ? 'Já existe um item com esse nome.' : msgErro(e), 5000);
+    toast('Salvo.'); recarregar();
+  };
+  const linhaArea = (a) => {
+    const nome = h('input', { type: 'text', value: a?.nome || '', placeholder: 'Ex.: Pão' });
+    const ordem = h('input', { type: 'number', value: a?.ordem ?? ((areas.at(-1)?.ordem || 0) + 1) });
+    const ativo = h('input', { type: 'checkbox', checked: a ? a.ativo : true });
+    return h('div', { class: 'admin-perg' },
+      h('div', { class: 'txt' }, h('div', { class: 'linha-campos' }, campo('Nome', nome), campo('Ordem', ordem)), h('label', { class: 'check' }, ativo, 'Ativa')),
+      h('button', { class: 'btn sec peq', onclick: () => {
+        if (!nome.value.trim()) return toast('Dê um nome à área.');
+        salvar('ck_areas', a?.id, { nome: nome.value.trim(), ordem: Number(ordem.value) || 0, ativo: ativo.checked });
+      } }, a ? 'Salvar' : 'Adicionar'));
+  };
+  const linhaAspecto = (a) => {
+    const nome = h('input', { type: 'text', value: a?.nome || '', placeholder: 'Ex.: Limpeza' });
+    const ordem = h('input', { type: 'number', value: a?.ordem ?? ((aspectos.at(-1)?.ordem || 0) + 1) });
+    const setor = h('select', null, h('option', { value: '' }, 'Sem setor padrão'),
+      estado.setores.filter((s) => s.ativo).map((s) => h('option', { value: s.id, selected: a?.setor_responsavel_id === s.id }, s.nome)));
+    const ativo = h('input', { type: 'checkbox', checked: a ? a.ativo : true });
+    return h('div', { class: 'admin-perg' },
+      h('div', { class: 'txt' }, h('div', { class: 'linha-campos' }, campo('Nome', nome), campo('Ordem', ordem)),
+        campo('Quem resolve por padrão', setor, 'A não conformidade deste aspecto vira pendência para este setor (a Qualidade pode escolher outro na hora).'),
+        h('label', { class: 'check' }, ativo, 'Ativo')),
+      h('button', { class: 'btn sec peq', onclick: () => {
+        if (!nome.value.trim()) return toast('Dê um nome ao aspecto.');
+        salvar('ck_aspectos', a?.id, { nome: nome.value.trim(), ordem: Number(ordem.value) || 0, ativo: ativo.checked, setor_responsavel_id: setor.value || null });
+      } }, a ? 'Salvar' : 'Adicionar'));
+  };
+  limpar(corpo,
+    h('p', { class: 'suave' }, 'A Qualidade inspeciona cada ÁREA e avalia os ASPECTOS de cada uma. Aqui você cadastra as áreas, os aspectos e quem resolve cada aspecto. As perguntas ficam em "Checklists, inspeções e questionários" > Perguntas da inspeção.'),
+    h('div', { class: 'bloco' }, h('h2', null, 'Áreas'), areas.map(linhaArea), h('h3', { style: { marginTop: '1rem' } }, 'Nova área'), linhaArea(null)),
+    h('div', { class: 'bloco' }, h('h2', null, 'Aspectos'), aspectos.map(linhaAspecto), h('h3', { style: { marginTop: '1rem' } }, 'Novo aspecto'), linhaAspecto(null)));
 }
 
 // ================================================================== SETORES

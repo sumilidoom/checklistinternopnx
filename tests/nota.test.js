@@ -72,3 +72,19 @@ test('questionário: o que conta como respondido', () => {
   assert.equal(respostaEfetiva({ tipo: 'texto' }, { valor_texto: '' }), null);
   assert.equal(respostaEfetiva({ tipo: 'texto' }, { valor_texto: 'x' }), 'info');
 });
+
+test('inspeção: nota de cada aspecto e perguntas por área', async () => {
+  const { calcularPorAspecto, perguntaDaArea } = await import('../web/js/nota.js');
+  const ps = [
+    perg('l1', { aspecto_id: 'limpeza', peso: 2 }), perg('l2', { aspecto_id: 'limpeza', peso: 2, critico: true }),
+    perg('m1', { aspecto_id: 'manutencao', peso: 3 }),
+  ];
+  const r = calcularPorAspecto(ps, { l1: { resposta: 'ok' }, l2: { resposta: 'problema' }, m1: { resposta: 'ok' } });
+  assert.equal(r.limpeza.nota, 50);        // 2 de 4
+  assert.equal(r.limpeza.critico, true);
+  assert.equal(r.manutencao.nota, 100);
+  assert.equal(perguntaDaArea({ area_ids: null }, 'pao'), true);
+  assert.equal(perguntaDaArea({ area_ids: [] }, 'pao'), true);
+  assert.equal(perguntaDaArea({ area_ids: ['pao'] }, 'pao'), true);
+  assert.equal(perguntaDaArea({ area_ids: ['salgado'] }, 'pao'), false);
+});

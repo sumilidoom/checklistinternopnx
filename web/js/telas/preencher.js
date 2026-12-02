@@ -1,20 +1,28 @@
 // Preenchimento do checklist: uma pergunta por tela.
 // Tudo fica salvo no celular a cada toque (rascunho), inclusive fotos e áudio.
-import { estado, carregarBase, checklist, setorNome } from '../estado.js';
+import { estado, carregarBase, checklist, setorNome, aspectoNome, aspectoPorId } from '../estado.js';
 import { rascunhos } from '../idb.js';
 import { enfileirar, sincronizar } from '../sync.js';
 import { urlAssinada, sb } from '../supa.js';
 import { tirarFoto, novoGravador, urlBlob } from '../media.js';
-import { calcularNota, respostaEfetiva, dentroPadrao, ehTipoQuestionario, questionarioRespondido, NOME_SEMAFORO } from '../nota.js';
+import { calcularNota, respostaEfetiva, dentroPadrao, ehTipoQuestionario, questionarioRespondido, calcularPorAspecto, perguntaDaArea, NOME_SEMAFORO } from '../nota.js';
 import { rascunhoVigente } from '../rascunho.js';
 import { h, limpar, toast, modal, verFoto, uuid, hojeISO, dataBR } from '../ui.js';
 import { carregarPendenciasSetor } from './inicio.js';
 import { ic } from '../icones.js';
 
-let ck, r, raiz, gravador, timerGravacao, baseEmTela;
+let ck, r, raiz, gravador, timerGravacao, baseEmTela, areaInsp, lista, chave;
 const ehQuestionario = () => ck.tipo === 'questionario';
+// inspeção da Qualidade: avalia uma ÁREA (Pão, Salgado...) em vários ASPECTOS (Limpeza, Organização...)
+const ehInsp = () => ck.tipo === 'inspecao';
+const ROTULO_INSP = { ok: 'Conforme', problema: 'Não conforme', na: 'Não se aplica' };
+const ROTULO_CK = { ok: 'Está OK', problema: 'Tem problema', na: 'Não usamos hoje' };
+const rotulo = (v) => (ehInsp() ? ROTULO_INSP : ROTULO_CK)[v];
+const nomeDoItem = () => (ehQuestionario() ? 'questionário' : ehInsp() ? 'inspeção' : 'checklist');
+// setor que resolve por padrão a não conformidade do aspecto da pergunta
+const setorPadrao = (p) => aspectoPorId(p.aspecto_id)?.setor_responsavel_id || null;
 
-export async function render(el, [checklistId]) {
+export async function render(el, [checklistId, areaId]) {
   raiz = el;
   await carregarBase().catch(() => {});
   ck = checklist(checklistId);
@@ -28,29 +36,43 @@ export async function render(el, [checklistId]) {
       h('a', { class: 'btn sec', href: '#/inicio' }, 'Voltar ao início')));
     return;
   }
+  areaInsp = null; lista = ck.perguntas; chave = ck.id;
+  if (ehInsp()) {
+    areaInsp = estado.areas.find((a) => a.id === areaId && a.ativo);
+    if (!areaInsp) {
+      limpar(el, h('main', null, h('div', { class: 'erro-msg' }, 'Escolha a área que será inspecionada na tela inicial.'),
+        h('a', { class: 'btn sec', href: '#/inicio' }, 'Voltar ao início')));
+      return;
+    }
+    // só as perguntas que valem para esta área, agrupadas por aspecto (Limpeza, Organização...)
+    const ordemAsp = (id) => { const i = estado.aspectos.findIndex((a) => a.id === id); return i < 0 ? 999 : i; };
+    lista = ck.perguntas.filter((q) => perguntaDaArea(q, areaInsp.id))
+      .sort((a, b) => ordemAsp(a.aspecto_id) - ordemAsp(b.aspecto_id) || a.ordem - b.ordem);
+    chave = `insp:${ck.id}:${areaInsp.id}`; // um rascunho por área
+  }
   // quando este celular baixou o cadastro: o servidor só exige as perguntas que já existiam nesse momento
   baseEmTela = estado.baseEm ? new Date(estado.baseEm).toISOString() : null;
-  r = await rascunhos.get(ck.id);
+  r = await rascunhos.get(chave);
   // rascunho de outro dia (ou de outra pessoa) não vale: começa um novo
   if (r && !rascunhoVigente(ck, r, { hoje: hojeISO(), usuarioId: estado.sessao?.user?.id })) {
-    await rascunhos.del(ck.id);
+    await rascunhos.del(chave);
     r = null;
     toast('O rascunho antigo deste checklist foi descartado. Comece de novo.', 5000);
   }
   if (!r) {
-    r = { checklist_id: ck.id, id: uuid(), setor_id: ck.setor_id, versao: ck.versao, criado_em: new Date().toISOString(),
+    r = { checklist_id: chave, ck_id: ck.id, area_id: areaInsp?.id || null, id: uuid(), setor_id: ck.setor_id, versao: ck.versao, criado_em: new Date().toISOString(),
       data_ref: hojeISO(), usuario_id: estado.sessao?.user?.id || null, idx: 0, respostas: {} };
     await salvar();
   }
   // perguntas que saíram do checklist depois que o rascunho começou
-  const ids = new Set(ck.perguntas.map((p) => p.id));
+  const ids = new Set(lista.map((p) => p.id));
   Object.keys(r.respostas).forEach((k) => { if (!ids.has(k)) delete r.respostas[k]; });
-  r.idx = Math.min(r.idx || 0, ck.perguntas.length);
+  r.idx = Math.min(r.idx || 0, lista.length);
   desenhar();
 }
 
 const salvar = () => rascunhos.put(r);
-const perguntas = () => ck.perguntas;
+const perguntas = () => lista;
 const resp = (p) => (r.respostas[p.id] ||= { fotos: { problema: [], depois: [], evidencia: [] } });
 
 // ------------------------------------------------------------------ regras
@@ -71,6 +93,7 @@ function falta(p) {
   if (e === 'ok') return (p.foto_obrigatoria === 'sempre' && !x.fotos.evidencia.length) ? 'Falta a foto' : null;
   if (!x.descricao?.trim() && !x.audio) return 'Conte o que aconteceu';
   if (!x.fotos.problema.length) return 'Falta a foto do problema';
+  if (ehInsp()) return (x.setor_responsavel || setorPadrao(p)) ? null : 'Escolha quem precisa resolver'; // quem inspeciona não resolve: abre pendência
   if (x.resolvido_na_hora === undefined || x.resolvido_na_hora === null) return 'Diga se conseguiu resolver';
   if (x.resolvido_na_hora && !x.fotos.depois.length) return 'Falta a foto de como ficou';
   if (!x.resolvido_na_hora && !x.setor_responsavel) return 'Escolha quem precisa resolver';
@@ -99,7 +122,7 @@ function topo(total, noResumo) {
   return h('div', { class: 'preencher-topo' },
     h('div', { class: 'linha' },
       h('button', { class: 'btn-x', 'aria-label': 'Sair do checklist', onclick: sairDoChecklist }, ic('fechar', 18)),
-      h('div', { class: 'titulo' }, ck.nome, h('small', null, setorNome(ck.setor_id))),
+      h('div', { class: 'titulo' }, ck.nome, h('small', null, ehInsp() ? areaInsp.nome : setorNome(ck.setor_id))),
       h('div', { class: 'contador' }, noResumo ? 'Resumo' : `${r.idx + 1} de ${total}`)),
     h('div', { class: 'fatias', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': total, 'aria-valuenow': perguntas().filter(completa).length },
       perguntas().map((p, i) => {
@@ -112,7 +135,7 @@ function topo(total, noResumo) {
 function telaPergunta(p) {
   const x = r.respostas[p.id];
   const area = h('div', { class: 'pergunta' },
-    p.bloco ? h('div', { class: 'bloco-nome' }, p.bloco) : null,
+    ehInsp() && p.aspecto_id ? h('div', { class: 'bloco-nome' }, `${areaInsp.nome} · ${aspectoNome(p.aspecto_id)}`) : p.bloco ? h('div', { class: 'bloco-nome' }, p.bloco) : null,
     p.critico ? h('div', { class: 'critico-aviso' }, ic('alerta', 14), 'Item crítico') : null,
     h('h1', { class: 'texto', tabindex: '-1' }, p.texto),
     ehTipoQuestionario(p.tipo) && p.obrigatoria === false ? h('p', { class: 'suave pequeno' }, 'Opcional: pode pular.') : null,
@@ -134,12 +157,12 @@ function telaPergunta(p) {
   }
   if (p.tipo === 'ok_problema') {
     area.append(h('div', { class: 'respostas' },
-      botaoResp(p, 'ok', '✅', 'Está OK'),
-      botaoResp(p, 'problema', '❌', 'Tem problema'),
-      p.permite_na ? botaoResp(p, 'na', '➖', 'Não usamos hoje') : null));
+      botaoResp(p, 'ok', '✅', rotulo('ok')),
+      botaoResp(p, 'problema', '❌', rotulo('problema')),
+      p.permite_na ? botaoResp(p, 'na', '➖', rotulo('na')) : null));
   } else {
     area.append(campoNumero(p));
-    if (p.permite_na) area.append(h('div', { class: 'respostas' }, botaoResp(p, 'na', '➖', 'Não usamos hoje')));
+    if (p.permite_na) area.append(h('div', { class: 'respostas' }, botaoResp(p, 'na', '➖', rotulo('na'))));
   }
 
   const dinamico = h('div', { id: 'dinamico' });
@@ -269,6 +292,7 @@ function passo(n, titulo, feito, ...conteudo) {
 }
 
 function passosProblema(p, x) {
+  if (ehInsp()) return passosNaoConformidade(p, x);
   const desc = h('textarea', { 'aria-label': 'O que aconteceu?', placeholder: 'Escreva curto, ou grave um áudio', maxlength: 600 });
   desc.value = x.descricao || '';
   desc.addEventListener('input', async () => { x.descricao = desc.value; await salvar(); atualizarRodape(p); marcarPasso1(); });
@@ -297,6 +321,26 @@ function passosProblema(p, x) {
       x.setor_responsavel ? h('p', { class: 'suave pequeno', style: { marginTop: '.6rem' } }, `Vai abrir uma pendência para o gestor da ${setorNome(x.setor_responsavel)}.`) : null);
   }
   return h('div', null, passo1, passo2, passo3, passo4);
+}
+
+// inspeção: descrever, fotografar e dizer quem resolve (já vem o setor do aspecto). Vira pendência.
+function passosNaoConformidade(p, x) {
+  x.resolvido_na_hora = false;
+  if (!x.setor_responsavel) { x.setor_responsavel = setorPadrao(p); salvar(); }
+  const desc = h('textarea', { 'aria-label': 'O que está errado?', placeholder: 'Escreva curto, ou grave um áudio', maxlength: 600 });
+  desc.value = x.descricao || '';
+  desc.addEventListener('input', async () => { x.descricao = desc.value; await salvar(); atualizarRodape(p); marcarPasso1(); });
+  const passo1 = passo('1', 'O que está errado?', !!(x.descricao?.trim() || x.audio), desc, blocoAudio(p, x));
+  const marcarPasso1 = () => passo1.classList.toggle('feito', !!(x.descricao?.trim() || x.audio));
+  const passo2 = passo('2', 'Foto do problema', x.fotos.problema.length > 0, blocoFotos(p, 'problema', 'Tirar foto do problema'));
+  const padrao = setorPadrao(p);
+  const passo3 = passo('3', 'Quem precisa resolver?', !!x.setor_responsavel,
+    h('div', { class: 'opcoes-setor' }, estado.setores.filter((s) => s.ativo).map((s) => h('button', {
+      class: 'opcao', 'aria-pressed': x.setor_responsavel === s.id ? 'true' : 'false',
+      onclick: async () => { x.setor_responsavel = s.id; await salvar(); desenhar(); },
+    }, s.nome, s.id === padrao ? h('small', { style: { display: 'block', fontWeight: 400, opacity: 0.75 } }, `padrão de ${aspectoNome(p.aspecto_id)}`) : null))),
+    x.setor_responsavel ? h('p', { class: 'suave pequeno', style: { marginTop: '.6rem' } }, `Abre uma pendência para o gestor da ${setorNome(x.setor_responsavel)}.`) : null);
+  return h('div', null, passo1, passo2, passo3);
 }
 
 function blocoFotos(p, tipo, rotulo) {
@@ -409,7 +453,7 @@ function rodape(p, noResumo) {
   const voltar = h('button', { class: 'btn sec voltar', disabled: r.idx === 0, onclick: () => irPara(r.idx - 1) }, ic('voltar', 18), 'Voltar');
   if (noResumo) {
     const pronto = perguntas().every(completa);
-    dentro.append(voltar, h('button', { class: 'btn', id: 'btn-enviar', disabled: !pronto, onclick: enviar }, ehQuestionario() ? 'Enviar questionário' : 'Enviar checklist'));
+    dentro.append(voltar, h('button', { class: 'btn', id: 'btn-enviar', disabled: !pronto, onclick: enviar }, `Enviar ${nomeDoItem()}`));
   } else {
     const ultima = r.idx === perguntas().length - 1;
     dentro.append(voltar, h('button', { class: 'btn', id: 'btn-proxima', onclick: proxima }, ultima ? 'Ver resumo' : 'Próxima', ic('seta', 18)));
@@ -467,6 +511,7 @@ function telaResumo() {
     ehQuestionario() ? h('div', { class: 'bloco centro' },
       h('p', null, h('b', null, perguntas().filter((p) => questionarioRespondido(p, r.respostas[p.id])).length), ` de ${perguntas().length} perguntas respondidas.`))
     : [h('div', { class: 'bloco centro' },
+      ehInsp() ? h('p', { class: 'suave', style: { marginBottom: '.4rem' } }, `Inspeção: ${areaInsp.nome}`) : null,
       n.nota === null ? h('p', { class: 'suave' }, 'Sem itens que contam nota.')
         : [h('div', { class: 'nota-grande' }, String(n.nota).replace('.', ',')),
           h('div', { class: `semaforo ${n.semaforo}`, style: { marginTop: '.4rem', fontSize: '1.2rem' } }, NOME_SEMAFORO[n.semaforo]),
@@ -474,7 +519,12 @@ function telaResumo() {
     h('div', { class: 'resumo-numeros' },
       h('div', { class: 'ok' }, h('b', null, n.ok), 'Está OK'),
       h('div', { class: 'prob' }, h('b', null, n.problema), 'Com problema'),
-      h('div', { class: 'na' }, h('b', null, n.na), 'Não usamos'))],
+      h('div', { class: 'na' }, h('b', null, n.na), ehInsp() ? 'Não se aplica' : 'Não usamos')),
+    ehInsp() ? h('div', { class: 'grade-aspectos' }, Object.entries(calcularPorAspecto(perguntas(), r.respostas)).map(([id, a]) =>
+      h('div', { class: `cartao-aspecto ${a.semaforo || ''}` },
+        h('span', null, aspectoNome(id)),
+        h('b', null, a.nota === null ? '—' : String(a.nota).replace('.', ',')),
+        a.problema ? h('small', null, `${a.problema} não conforme${a.problema > 1 ? 's' : ''}`) : h('small', null, 'Tudo conforme')))) : null],
     incompletas.length ? h('div', { class: 'erro-msg' }, `Faltam ${incompletas.length} pergunta(s). Toque nelas abaixo para completar.`) : null,
     problemas.length ? h('div', { class: 'bloco' },
       h('h2', null, 'Problemas encontrados'),
@@ -483,7 +533,7 @@ function telaResumo() {
         return h('div', { class: 'linha-resp' },
           h('span', { class: `marca ${x.resolvido_na_hora ? 'ok' : 'problema'}` }, ic(x.resolvido_na_hora ? 'ok' : 'pendencia', 15)),
           h('div', { class: 'txt' }, h('b', null, p.texto),
-            h('div', { class: 'suave pequeno' }, x.resolvido_na_hora ? 'Resolvido na hora' : `Pendência para ${setorNome(x.setor_responsavel)}`)));
+            h('div', { class: 'suave pequeno' }, x.resolvido_na_hora ? 'Resolvido na hora' : `Pendência para ${setorNome(x.setor_responsavel || setorPadrao(p))}`)));
       })) : null,
     h('div', { class: 'bloco' },
       h('h2', null, 'Todas as respostas'),
@@ -500,7 +550,7 @@ function telaResumo() {
           marca,
           h('span', { class: 'txt' }, p.texto, valor ? h('b', null, valor) : null, !e ? h('div', { class: 'pequeno', style: { color: 'var(--problema)' } }, falta(p)) : null));
       })),
-    h('p', { class: 'suave pequeno centro' }, `Depois de enviado, o ${ehQuestionario() ? 'questionário' : 'checklist'} não pode ser alterado. Só recebe comentários.`));
+    h('p', { class: 'suave pequeno centro' }, `Depois de enviada, ${ehInsp() ? 'a inspeção' : 'o ' + nomeDoItem()} não pode ser alterad${ehInsp() ? 'a' : 'o'}. Só recebe comentários.`));
 }
 
 async function enviar() {
@@ -525,8 +575,8 @@ async function enviar() {
     if (e === 'problema') {
       base.descricao = x.descricao?.trim() || null;
       if (x.audio) base.audio_chave = addArq(x.audio, `${p.ordem}-audio`);
-      base.resolvido_na_hora = !!x.resolvido_na_hora;
-      base.setor_responsavel = x.resolvido_na_hora ? null : x.setor_responsavel;
+      base.resolvido_na_hora = ehInsp() ? false : !!x.resolvido_na_hora;
+      base.setor_responsavel = x.resolvido_na_hora ? null : (x.setor_responsavel || (ehInsp() ? setorPadrao(p) : null));
       x.fotos.problema.forEach((b, i) => base.fotos.push({ tipo: 'problema', chave: addArq(b, `${p.ordem}-problema-${i + 1}`) }));
       if (x.resolvido_na_hora) x.fotos.depois.forEach((b, i) => base.fotos.push({ tipo: 'depois', chave: addArq(b, `${p.ordem}-depois-${i + 1}`) }));
     }
@@ -536,15 +586,16 @@ async function enviar() {
   const agora = new Date();
   await enfileirar({
     id: r.id,
-    nome: `${setorNome(ck.setor_id)}: ${ck.nome}`,
+    nome: ehInsp() ? `Inspeção: ${areaInsp.nome}` : `${setorNome(ck.setor_id)}: ${ck.nome}`,
     questionario: ehQuestionario(),
+    inspecao: ehInsp(),
     setor_id: ck.setor_id,
     data_ref: hojeISO(agora),
-    payload: { id: r.id, checklist_id: ck.id, hora_aparelho: agora.toISOString(), base_em: baseEmTela, respostas },
+    payload: { id: r.id, checklist_id: ck.id, area_id: areaInsp?.id || null, hora_aparelho: agora.toISOString(), base_em: baseEmTela, respostas },
     arquivos,
   });
-  await rascunhos.del(ck.id);
-  toast(navigator.onLine ? (ehQuestionario() ? 'Enviando questionário…' : 'Enviando checklist…') : 'Salvo no celular. Vai enviar sozinho quando a internet voltar.', 4500);
+  await rascunhos.del(chave);
+  toast(navigator.onLine ? `Enviando ${nomeDoItem()}…` : 'Salvo no celular. Vai enviar sozinho quando a internet voltar.', 4500);
   location.hash = '#/inicio';
   sincronizar();
 }
@@ -560,7 +611,7 @@ function sairDoChecklist() {
     h('div', { class: 'acoes' },
       h('button', {
         class: 'btn perigo cheio', onclick: async () => {
-          await rascunhos.del(ck.id); fechar(); location.hash = '#/inicio';
+          await rascunhos.del(chave); fechar(); location.hash = '#/inicio';
         },
       }, 'Apagar respostas e sair'))));
 }

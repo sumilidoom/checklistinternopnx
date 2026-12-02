@@ -52,3 +52,18 @@ export function calcularNota(perguntas, respostas) {
   }
   return { nota, semaforo: semaforo(nota), ok, problema, na, critico };
 }
+
+// Inspeção da Qualidade: nota de cada aspecto (Limpeza, Organização...), com a mesma regra da nota geral.
+// Devolve { [aspecto_id]: { nota, semaforo, ok, problema, na, critico } }
+export function calcularPorAspecto(perguntas, respostas) {
+  const grupos = {};
+  for (const p of perguntas) {
+    if (!p.aspecto_id) continue;
+    (grupos[p.aspecto_id] ||= []).push(p);
+  }
+  return Object.fromEntries(Object.entries(grupos).map(([id, ps]) => [id, calcularNota(ps, respostas)]));
+}
+
+// a pergunta vale para esta área? (area_ids vazio = todas as áreas)
+export const perguntaDaArea = (pergunta, areaId) => !pergunta.area_ids?.length || pergunta.area_ids.includes(areaId);
+

@@ -1,12 +1,12 @@
 // Tela inicial: checklists de hoje e pendências do setor
 import { sb, msgErro } from '../supa.js';
-import { estado, carregarBase, ehGerencia, setorNome } from '../estado.js';
+import { estado, carregarBase, ehGerencia, setorNome, areaNome, aspectoNome } from '../estado.js';
 import { esqueleto } from '../ui.js';
 import { kv, rascunhos } from '../idb.js';
 import { itensFila, tentarDeNovo, descartar } from '../sync.js';
 import { ic } from '../icones.js';
 import { inicioPeriodo, rascunhoVigente } from '../rascunho.js';
-import { h, limpar, agoraLocal, minutos, hhmm, dataHora, dataBR, confirmar, toast, NOMES_DIAS } from '../ui.js';
+import { h, limpar, agoraLocal, minutos, hhmm, dataHora, dataBR, confirmar, toast, somarDias, numBR, NOMES_DIAS } from '../ui.js';
 
 let avisouOffline = false;
 
@@ -15,44 +15,55 @@ export { inicioPeriodo };
 export async function render(main) {
   carregarBase().catch(() => {});
   const hoje = agoraLocal().iso;
-  const meus = meusChecklists().filter((c) => c.tipo !== 'questionario');
+  const meus = meusChecklists().filter((c) => c.tipo === 'checklist');
+  const insps = meusChecklists().filter((c) => c.tipo === 'inspecao');
   const chavePend = 'pend_setor_' + estado.perfil.setor_id;
 
   // 1) mostra na hora o que está guardado no celular
   let execs = await kv.get('execs_mes');
+  let inspUlt = (await kv.get('insp_ult')) || [];
   let pend = ehGerencia() ? [] : await kv.get(chavePend);
-  if (execs) await desenhar(main, execs, pend ?? null);
+  if (execs) await desenhar(main, execs, pend ?? null, inspUlt);
   else limpar(main, esqueleto(36, 18, 76, 76, 76));
-  if (!navigator.onLine) { if (!execs) await desenhar(main, [], pend ?? null); return; }
+  if (!navigator.onLine) { if (!execs) await desenhar(main, [], pend ?? null, inspUlt); return; }
 
-  // 2) busca o atual (as duas consultas juntas) e redesenha só se mudou
-  const [e2, p2] = await Promise.all([
+  // 2) busca o atual (as consultas juntas) e redesenha só se mudou
+  const [e2, p2, i2] = await Promise.all([
     meus.length ? sb.from('ck_execucoes').select('id, checklist_id, data_ref, nota, semaforo, enviado_em')
       .gte('data_ref', [inicioPeriodo({ frequencia: 'semanal' }, hoje), inicioPeriodo({ frequencia: 'mensal' }, hoje)].sort()[0])
       .in('checklist_id', meus.map((c) => c.id)).order('enviado_em', { ascending: false })
       .then((r) => r.data) : Promise.resolve([]),
     ehGerencia() ? Promise.resolve([]) : carregarPendenciasSetor().catch(() => null),
+    // últimas inspeções por área, com a nota de cada aspecto (Limpeza, Organização...)
+    insps.length ? sb.from('ck_execucoes')
+      .select('id, checklist_id, area_id, data_ref, nota, semaforo, enviado_em, aspectos:ck_execucao_aspectos(aspecto_id, nota, semaforo)')
+      .in('checklist_id', insps.map((c) => c.id)).gte('data_ref', somarDias(hoje, -60)).order('enviado_em', { ascending: false }).limit(120)
+      .then((r) => r.data) : Promise.resolve([]),
   ]);
   const novosExecs = e2 || execs || [];
   if (e2) kv.set('execs_mes', e2).catch(() => {});
-  if (!execs || JSON.stringify(novosExecs) !== JSON.stringify(execs) || JSON.stringify(p2) !== JSON.stringify(pend)) {
-    await desenhar(main, novosExecs, p2 ?? pend ?? null);
+  if (i2) kv.set('insp_ult', i2).catch(() => {});
+  const novasInsp = i2 || inspUlt;
+  if (!execs || JSON.stringify(novosExecs) !== JSON.stringify(execs) || JSON.stringify(p2) !== JSON.stringify(pend)
+      || JSON.stringify(novasInsp) !== JSON.stringify(inspUlt)) {
+    await desenhar(main, novosExecs, p2 ?? pend ?? null, novasInsp);
   }
 }
 
 const meusChecklists = () => (ehGerencia() ? estado.checklists : estado.checklists.filter((c) => c.setor_id === estado.perfil.setor_id));
 
-async function desenhar(main, execs, pendLista) {
+async function desenhar(main, execs, pendLista, inspExecs = []) {
   const agora = agoraLocal();
   const hoje = agora.iso;
   const todos = meusChecklists();
-  const meus = todos.filter((c) => c.tipo !== 'questionario');
+  const meus = todos.filter((c) => c.tipo === 'checklist');
+  const inspecoes = todos.filter((c) => c.tipo === 'inspecao');
   const questionarios = todos.filter((c) => c.tipo === 'questionario' && (!c.valido_ate || c.valido_ate >= hoje));
   const fila = await itensFila();
   const usuarioId = estado.sessao?.user?.id;
   // rascunho de outro dia ou de outra pessoa não aparece como "Continuar"
   const rasc = Object.fromEntries((await rascunhos.todos()).map((r) => [r.checklist_id, r])
-    .filter(([id, r]) => { const ck = estado.checklists.find((c) => c.id === id); return ck && rascunhoVigente(ck, r, { hoje, usuarioId }); }));
+    .filter(([id, r]) => { const ck = estado.checklists.find((c) => c.id === (r.ck_id || id)); return ck && rascunhoVigente(ck, r, { hoje, usuarioId }); }));
 
   const status = (ck) => {
     const ini = inicioPeriodo(ck, hoje);
@@ -90,9 +101,18 @@ async function desenhar(main, execs, pendLista) {
   const feitos = deHoje.filter((x) => x.st.tipo === 'feito').length;
 
   const conteudo = [
-    h('h1', null, ehGerencia() ? 'Checklists de hoje' : `Hoje, ${setorNome(estado.perfil.setor_id)}`),
-    h('p', { class: 'suave' }, deHoje.length ? `${feitos} de ${deHoje.length} feitos.` : 'Nenhum checklist marcado para hoje.'),
+    h('h1', null, ehGerencia() ? 'Início' : `Hoje, ${setorNome(estado.perfil.setor_id)}`),
+    deHoje.length ? h('p', { class: 'suave' }, `${feitos} de ${deHoje.length} checklists feitos.`)
+      : inspecoes.length ? null : h('p', { class: 'suave' }, 'Nenhum checklist marcado para hoje.'),
   ];
+  // setores avaliados pela Qualidade acompanham o resultado das áreas
+  const ehQualidade = estado.setores.find((x) => x.id === estado.perfil.setor_id)?.codigo === 'qualidade';
+  if (!ehGerencia() && !ehQualidade && estado.areas.length) {
+    conteudo.push(h('a', { class: 'item-ck', href: '#/resultados' },
+      h('div', { class: 'corpo' }, h('div', { class: 'nome' }, 'Resultados das áreas'),
+        h('div', { class: 'detalhe' }, 'Como a Qualidade avaliou Limpeza, Organização, Manutenção e Produção em cada área.')),
+      ic('seta', 18)));
+  }
 
   // envios com erro de regra
   const comErro = fila.filter((f) => f.erro);
@@ -108,6 +128,9 @@ async function desenhar(main, execs, pendLista) {
             if (await confirmar('Apagar este checklist?', 'As respostas e fotos dele serão perdidas.', 'Apagar', true)) { await descartar(f.id); render(main); }
           } }, 'Apagar'))))));
   }
+
+  // inspeção da Qualidade: um cartão por área, com a última nota de cada aspecto
+  inspecoes.forEach((ck) => conteudo.push(...blocoInspecao(ck, { fila, rasc, inspExecs, hoje, agora })));
 
   if (ehGerencia()) {
     const porSetor = {};
@@ -179,3 +202,40 @@ export function cartaoPendencia(p) {
       p.critico ? h('span', { class: 'etiqueta atrasado' }, 'Crítico') : null,
       h('span', { class: 'etiqueta neutra' }, { aberta: 'Aberta', em_andamento: 'Em andamento', resolvida: 'Resolvida', confirmada: 'Confirmada', reaberta: 'Reaberta' }[p.status])));
 }
+
+// ---- inspeção da Qualidade: um cartão por área, com a última nota de cada aspecto ----
+function blocoInspecao(ck, { fila, rasc, inspExecs, hoje }) {
+  const areas = estado.areas.filter((a) => a.ativo);
+  const aspectos = estado.aspectos.filter((a) => a.ativo);
+  if (!areas.length) return [h('div', { class: 'vazio' }, 'Nenhuma área cadastrada. A gerência cadastra em Cadastros > Áreas e aspectos.')];
+  const ini = ck.frequencia === 'avulso' ? null : inicioPeriodo(ck, hoje);
+  let feitas = 0;
+  const cartoes = areas.map((a) => {
+    const ult = inspExecs.find((e) => e.checklist_id === ck.id && e.area_id === a.id); // vem do mais novo para o mais antigo
+    const noPeriodo = !!(ini && ult && ult.data_ref >= ini);
+    const naFila = fila.find((f) => !f.rpc && f.payload.checklist_id === ck.id && f.payload.area_id === a.id);
+    const r = rasc[`insp:${ck.id}:${a.id}`];
+    if (noPeriodo || naFila) feitas++;
+    const [tipo, texto] = naFila ? (naFila.erro ? ['atrasado', 'Não enviado'] : ['fila', 'Esperando internet'])
+      : r ? ['pendente', 'Continuar'] : noPeriodo ? ['feito', 'Feita'] : ['pendente', 'Inspecionar'];
+    const href = naFila ? null : `#/preencher/${ck.id}/${a.id}`;
+    return h(href ? 'a' : 'div', { class: `area-card ${ult?.semaforo || ''}`, href },
+      h('div', { class: 'area-topo' },
+        h('b', null, a.nome),
+        ult && ult.nota !== null ? h('span', { class: `semaforo ${ult.semaforo}` }, numBR(ult.nota)) : h('span', { class: 'suave pequeno' }, 'sem nota')),
+      h('div', { class: 'area-aspectos' }, aspectos.map((asp) => {
+        const x = ult?.aspectos?.find((y) => y.aspecto_id === asp.id);
+        return h('span', { class: `chip-aspecto ${x?.semaforo || ''}` }, asp.nome, h('b', null, x && x.nota !== null ? numBR(x.nota, 0) : '—'));
+      })),
+      h('div', { class: 'area-rodape' },
+        h('span', { class: 'suave pequeno' }, ult ? `Última: ${dataBR(ult.data_ref)}` : 'Ainda não inspecionada'),
+        h('span', { class: `etiqueta ${tipo}` }, texto)));
+  });
+  return [
+    h('div', { class: 'secao-titulo' }, h('h2', null, ck.nome), h('a', { href: '#/resultados' }, 'Ver resultados')),
+    h('p', { class: 'suave' }, ck.descricao || 'Escolha a área e avalie os aspectos.'
+      + (ini ? ` ${feitas} de ${areas.length} áreas feitas ${ck.frequencia === 'diario' ? 'hoje' : ck.frequencia === 'semanal' ? 'nesta semana' : 'neste mês'}.` : '')),
+    h('div', { class: 'grade-areas' }, cartoes),
+  ];
+}
+

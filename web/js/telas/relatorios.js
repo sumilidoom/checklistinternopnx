@@ -1,11 +1,11 @@
 // Relatórios: filtro por setor, período e checklist; exporta Excel e PDF
 import { sb, msgErro } from '../supa.js';
-import { estado, setorNome } from '../estado.js';
+import { estado, setorNome, areaNome, aspectoNome } from '../estado.js';
 import { NOME_SEMAFORO } from '../nota.js';
 import { ic } from '../icones.js';
 import { h, limpar, toast, hojeISO, somarDias, dataBR, dataHora, numBR, STATUS_PEND } from '../ui.js';
 
-const f = { setor: '', checklist: '', ini: null, fim: null };
+const f = { setor: '', checklist: '', area: '', ini: null, fim: null };
 let dados = null;
 
 export function carregarScript(src) {
@@ -40,6 +40,8 @@ export async function render(main) {
     estado.checklists.filter((c) => !f.setor || c.setor_id === f.setor)
       .map((c) => h('option', { value: c.id, selected: f.checklist === c.id }, `${setorNome(c.setor_id)}: ${c.nome}`)));
   preencherChecklists();
+  const selArea = estado.areas.length ? h('select', { onchange: () => { f.area = selArea.value; } },
+    h('option', { value: '' }, 'Todas as áreas'), estado.areas.map((a) => h('option', { value: a.id, selected: f.area === a.id }, a.nome))) : null;
   const ini = h('input', { type: 'date', value: f.ini, onchange: () => { f.ini = ini.value; } });
   const fim = h('input', { type: 'date', value: f.fim, onchange: () => { f.fim = fim.value; } });
   const resultado = h('div');
@@ -56,6 +58,7 @@ export async function render(main) {
       h('div', { class: 'linha-campos' },
         h('label', { class: 'campo' }, h('span', null, 'Setor'), selSetor),
         h('label', { class: 'campo' }, h('span', null, 'Checklist'), selCk),
+        selArea ? h('label', { class: 'campo' }, h('span', null, 'Área (inspeções)'), selArea) : null,
         h('label', { class: 'campo' }, h('span', null, 'De'), ini),
         h('label', { class: 'campo' }, h('span', null, 'Até'), fim)),
       h('div', { class: 'acoes', style: { marginTop: 0 } }, btnBuscar)),
@@ -69,29 +72,36 @@ async function buscar() {
     q = q.gte('data_ref', f.ini).lte('data_ref', f.fim);
     if (f.setor) q = q.eq('setor_id', f.setor);
     if (f.checklist) q = q.eq('checklist_id', f.checklist);
+    if (f.area) q = q.eq('area_id', f.area);
     return q;
   };
   const execucoes = await buscarTudo(() => filtrar(sb.from('ck_execucoes')
-    .select('id, data_ref, hora_aparelho, enviado_em, dentro_janela, nota, semaforo, teve_critico, qtd_ok, qtd_problema, qtd_na, atraso_envio_min, setor_id, checklist_id, checklist:ck_checklists(nome, tipo), usuario:ck_perfis(nome)'))
+    .select('id, data_ref, hora_aparelho, enviado_em, dentro_janela, nota, semaforo, teve_critico, qtd_ok, qtd_problema, qtd_na, atraso_envio_min, setor_id, area_id, checklist_id, checklist:ck_checklists(nome, tipo), usuario:ck_perfis(nome)'))
     .order('hora_aparelho'));
   const ids = execucoes.map((e) => e.id);
   const respostas = [];
   for (let i = 0; i < ids.length; i += 150) { // lotes, para a URL não ficar grande demais
     const lote = ids.slice(i, i + 150);
     respostas.push(...await buscarTudo(() => sb.from('ck_respostas')
-      .select('execucao_id, ordem_copia, texto_pergunta_copia, tipo_copia, unidade_copia, peso_copia, critico_copia, resposta, valor_numerico, valor_max_copia, valor_texto, opcoes_escolhidas, descricao, resolvido_na_hora')
+      .select('execucao_id, ordem_copia, texto_pergunta_copia, tipo_copia, unidade_copia, peso_copia, critico_copia, resposta, aspecto_id, valor_numerico, valor_max_copia, valor_texto, opcoes_escolhidas, descricao, resolvido_na_hora')
       .in('execucao_id', lote).order('ordem_copia')));
+  }
+  const aspectos = [];
+  for (let i = 0; i < ids.length; i += 150) {
+    const { data } = await sb.from('ck_execucao_aspectos').select('execucao_id, aspecto_id, nota, semaforo, qtd_ok, qtd_problema, qtd_na').in('execucao_id', ids.slice(i, i + 150));
+    aspectos.push(...(data || []));
   }
   let qp = () => {
     let q = sb.from('ck_pendencias').select('*')
       .gte('criado_em', f.ini + 'T00:00:00-03:00').lte('criado_em', f.fim + 'T23:59:59-03:00').order('criado_em');
     if (f.setor) q = q.or(`setor_origem.eq.${f.setor},setor_responsavel.eq.${f.setor}`);
+    if (f.area) q = q.eq('area_id', f.area);
     return q;
   };
   let pendencias = await buscarTudo(qp);
   if (f.checklist) pendencias = pendencias.filter((p) => ids.includes(p.execucao_id));
   const { data: pessoas } = await sb.from('ck_perfis').select('id, nome');
-  return { execucoes, respostas, pendencias, pessoas: pessoas || [], filtro: { ...f } };
+  return { execucoes, respostas, aspectos, pendencias, pessoas: pessoas || [], filtro: { ...f } };
 }
 
 function desenhar(el) {
@@ -127,7 +137,7 @@ function desenhar(el) {
 
 // ------------------------------------------------------------------ linhas para exportar
 function linhas() {
-  const { execucoes, respostas, pendencias, pessoas } = dados;
+  const { execucoes, respostas, aspectos = [], pendencias, pessoas } = dados;
   const exec = Object.fromEntries(execucoes.map((e) => [e.id, e]));
   const nome = (id) => pessoas.find((p) => p.id === id)?.nome || '';
   const TIPOS_Q = ['texto', 'escolha', 'multipla', 'escala'];
@@ -136,7 +146,8 @@ function linhas() {
   const respTxt = (r) => TIPOS_Q.includes(r.tipo_copia) ? 'Questionário' : r.tipo_copia === 'informativo' ? 'Registro' : { ok: 'Está OK', problema: 'Tem problema', na: 'Não usamos hoje' }[r.resposta] || '';
   return {
     checklists: execucoes.map((e) => ({
-      'Dia': dataBR(e.data_ref), 'Setor': setorNome(e.setor_id), 'Tipo': e.checklist?.tipo === 'questionario' ? 'Questionário' : 'Checklist',
+      'Dia': dataBR(e.data_ref), 'Setor': setorNome(e.setor_id), 'Área': e.area_id ? areaNome(e.area_id) : '',
+      'Tipo': e.checklist?.tipo === 'questionario' ? 'Questionário' : e.checklist?.tipo === 'inspecao' ? 'Inspeção' : 'Checklist',
       'Checklist': e.checklist?.nome || '', 'Gestor': e.usuario?.nome || '',
       'Preenchido em': dataHora(e.hora_aparelho), 'Enviado depois (min)': e.atraso_envio_min ?? '',
       'No horário': e.checklist?.tipo === 'questionario' ? '' : e.dentro_janela ? 'Sim' : 'Não',
@@ -146,15 +157,21 @@ function linhas() {
     respostas: respostas.map((r) => {
       const e = exec[r.execucao_id] || {};
       return {
-        'Dia': dataBR(e.data_ref), 'Setor': setorNome(e.setor_id), 'Checklist': e.checklist?.nome || '', 'Pergunta': r.texto_pergunta_copia,
+        'Dia': dataBR(e.data_ref), 'Setor': setorNome(e.setor_id), 'Área': e.area_id ? areaNome(e.area_id) : '', 'Aspecto': r.aspecto_id ? aspectoNome(r.aspecto_id) : '',
+        'Checklist': e.checklist?.nome || '', 'Pergunta': r.texto_pergunta_copia,
         'Peso': r.peso_copia, 'Crítico': r.critico_copia ? 'Sim' : 'Não', 'Resposta': respTxt(r),
         'Valor': r.valor_numerico === null || r.tipo_copia === 'escala' ? '' : Number(r.valor_numerico), 'Unidade': r.unidade_copia || '',
         'Resposta do questionário': respostaQ(r),
         'O que aconteceu': r.descricao || '', 'Resolvido na hora': r.resposta === 'problema' ? (r.resolvido_na_hora ? 'Sim' : 'Não') : '',
       };
     }),
+    aspectos: aspectos.map((a) => {
+      const e = exec[a.execucao_id] || {};
+      return { 'Dia': dataBR(e.data_ref), 'Área': e.area_id ? areaNome(e.area_id) : '', 'Aspecto': aspectoNome(a.aspecto_id), 'Inspetor': e.usuario?.nome || '',
+        'Nota': a.nota === null ? '' : Number(a.nota), 'Semáforo': NOME_SEMAFORO[a.semaforo] || '', 'Conformes': a.qtd_ok, 'Não conformes': a.qtd_problema, 'Não se aplica': a.qtd_na };
+    }),
     pendencias: pendencias.map((p) => ({
-      'Aberta em': dataHora(p.criado_em), 'Setor que abriu': setorNome(p.setor_origem), 'Setor responsável': setorNome(p.setor_responsavel),
+      'Aberta em': dataHora(p.criado_em), 'Área': p.area_id ? areaNome(p.area_id) : '', 'Aspecto': p.aspecto_id ? aspectoNome(p.aspecto_id) : '', 'Setor que abriu': setorNome(p.setor_origem), 'Setor responsável': setorNome(p.setor_responsavel),
       'Quem abriu': nome(p.aberta_por), 'Pendência': p.titulo, 'O que aconteceu': p.descricao || '', 'Crítico': p.critico ? 'Sim' : 'Não',
       'Prazo': dataHora(p.prazo), 'Status': STATUS_PEND[p.status],
       'Vencida': ['aberta', 'em_andamento', 'reaberta'].includes(p.status) && new Date(p.prazo) < new Date() ? 'Sim' : 'Não',
@@ -177,6 +194,7 @@ async function exportarExcel() {
   };
   aba(L.checklists, 'Checklists');
   aba(L.respostas, 'Respostas');
+  if (L.aspectos.length) aba(L.aspectos, 'Notas por aspecto');
   aba(L.pendencias, 'Pendências');
   window.XLSX.writeFile(wb, nomeArquivo('xlsx'));
 }
@@ -212,6 +230,7 @@ async function exportarPDF() {
 
   let y = tabela('Checklists enviados', L.checklists, ['Dia', 'Setor', 'Checklist', 'Gestor', 'No horário', 'Nota', 'Semáforo', 'Está OK', 'Com problema', 'Não usamos'], 32);
   const probs = L.respostas.filter((r) => r.Resposta === 'Tem problema');
+  if (L.aspectos.length) { if (y > 170) { doc.addPage(); y = 16; } y = tabela('Notas por aspecto', L.aspectos, ['Dia', 'Área', 'Aspecto', 'Nota', 'Semáforo', 'Não conformes'], y); }
   if (y > 170) { doc.addPage(); y = 16; }
   y = tabela('Problemas encontrados', probs, ['Dia', 'Setor', 'Pergunta', 'Crítico', 'Valor', 'O que aconteceu', 'Resolvido na hora'], y);
   if (y > 170) { doc.addPage(); y = 16; }

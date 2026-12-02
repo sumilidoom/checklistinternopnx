@@ -72,7 +72,7 @@ export async function sincronizar() {
         const { data, error } = await sb.rpc(item.rpc || 'ck_enviar_execucao', { p: payload });
         if (error) throw error;
         await fila.del(item.id);
-        window.dispatchEvent(new CustomEvent('ck-enviado', { detail: { id: item.id, nome: item.nome, rpc: item.rpc, questionario: !!item.questionario, ...data } }));
+        window.dispatchEvent(new CustomEvent('ck-enviado', { detail: { id: item.id, nome: item.nome, rpc: item.rpc, questionario: !!item.questionario, inspecao: !!item.inspecao, ...data } }));
       } catch (e) {
         if (erroDeRede(e)) break; // sem internet: tenta depois
         if (/jwt|token|401/i.test(e.message || '')) { window.dispatchEvent(new Event('ck-sessao-expirada')); break; }
