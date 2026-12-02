@@ -24,6 +24,7 @@ supabase/
     012_pendencias_comentarios.sql  trilha de pendências, reatribuir, prazo com motivo, aviso de comentário
     013_push_e_storage.sql          push confiável e evidências protegidas
     014_areas_aspectos_inspecao.sql áreas, aspectos, inspeção da Qualidade e resultados
+    015 e 016                       acesso das funções novas; chaves do push no Vault
   tests/database/            testes do banco (pgTAP): supabase test db
   functions/
     ck-admin-usuarios/       cria usuários e redefine PIN (só gerência)
@@ -42,7 +43,7 @@ de outros sistemas (ex.: `epi_*` do Estoque PI) sem conflito.
 ### 1. Banco de dados
 No Supabase, abra **SQL Editor** e rode, nesta ordem:
 `001_tabelas.sql`, `002_seguranca.sql`, `003_regras.sql`, `004_seed_checklists.sql` e depois as migrações
-`006` a `009` e `011` a `014` (a `005` e a `010` são os agendamentos, passo 3). A `014` substitui a função de
+`006` a `009` e `011` a `016` (a `005` e a `010` são os agendamentos, passo 3; a `016` precisa da extensão Vault). A `014` substitui a função de
 envio das migrações `003`, `009` e `011`: sempre vale a mais nova. **Aplique as migrações antes de publicar o app.**
 
 ### 2. Edge Functions
@@ -162,18 +163,19 @@ Os alertas ficam na aba **Avisos** do app e chegam como push em quem ativou os a
 celular (ver **Ativar as notificações push** abaixo). No iPhone, o push só funciona com o app instalado pela opção
 "Adicionar à Tela de Início" do Safari (iOS 16.4 ou mais novo).
 
-## Ativar as notificações push
-Enquanto isto não for feito, os avisos só aparecem dentro do app.
-1. `node scripts/gerar-vapid.mjs` (não precisa instalar nada). Guarde a chave privada: ela vai só no Supabase.
-2. `supabase secrets set VAPID_PUBLIC_KEY=<publica> VAPID_PRIVATE_KEY=<privada> VAPID_SUBJECT=mailto:ti@pannemix.com.br`
-   e `supabase functions deploy ck-push --no-verify-jwt`.
-3. Cole a chave **pública** em **Admin > Ajustes > Avisos no celular** (ou em `web/js/config.js`). Não precisa publicar o app de novo.
-4. No SQL Editor: guarde a chave service_role no Vault (`select vault.create_secret('<CHAVE_SERVICE_ROLE>', 'ck_service_role');`),
-   troque `<PROJETO>` em `005_agendamentos.sql` e rode o trecho do `ck-push`.
-5. Cada usuário toca em **Ativar avisos** na aba Avisos, no próprio celular.
+## Notificações push
+Já vêm ligadas pela migração `016` e pela Edge Function `ck-push`, sem digitar nenhuma chave:
+- O segredo do agendador é sorteado pela migração e fica no Vault (`ck_push_secret`).
+- Na primeira execução, a função `ck-push` gera o par de chaves VAPID **dentro do Supabase**: a privada fica no Vault
+  (`ck_vapid_private`) e a pública em `ck_config` (`vapid_public_key`), que o app lê sozinho. Nada vai para o repositório.
+- Os segredos são próprios dos checklists. **Não** use os segredos de função `VAPID_*` do projeto: outros sistemas
+  (agenda, transferências) usam esses nomes.
+- Para instalar em outro projeto: aplique as migrações, publique `supabase/functions/ck-push` **com verificação de JWT
+  desligada** (a função se autentica pelo segredo) e agende o `ck-push` (modelo em `005_agendamentos.sql`).
+- Cada usuário toca em **Ativar avisos** na aba Avisos, no próprio celular. No iPhone, só com o app instalado pela tela de início.
 
-A função `ck-push` tenta de novo quando o serviço de push falha por um erro passageiro (até 5 vezes) e remove sozinha
-os aparelhos que foram desinscritos.
+A função tenta de novo quando o serviço de push falha por erro passageiro (até 5 vezes) e remove sozinha os aparelhos
+desinscritos. `scripts/gerar-vapid.mjs` só serve se você quiser gerar chaves à mão.
 
 ## Temperaturas
 Menu **Temperaturas**: todas as leituras em °C dos checklists (câmaras, túnel, água...), com gráfico por ponto de medição,
