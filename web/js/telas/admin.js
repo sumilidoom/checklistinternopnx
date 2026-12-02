@@ -5,7 +5,7 @@ import { tirarFoto } from '../media.js';
 import { ic } from '../icones.js';
 import { h, limpar, toast, modal, confirmar, hhmm, uuid, NOMES_DIAS } from '../ui.js';
 
-const ABAS = [['checklists', 'Checklists'], ['setores', 'Setores'], ['usuarios', 'Usuários'], ['ajustes', 'Ajustes']];
+const ABAS = [['checklists', 'Checklists e questionários'], ['setores', 'Setores'], ['usuarios', 'Usuários'], ['ajustes', 'Ajustes']];
 let main, abertoChecklist = null;
 
 export async function render(el, [aba = 'checklists']) {
@@ -24,7 +24,12 @@ export async function render(el, [aba = 'checklists']) {
 const recarregar = async () => { await carregarBase({ forcar: true }).catch(() => {}); render(main, [location.hash.split('/')[2] || 'checklists']); };
 const campo = (rotulo, input, dica) => h('label', { class: 'campo' }, h('span', null, rotulo), input, dica ? h('small', { class: 'suave' }, dica) : null);
 const FREQ = { diario: 'Diário', semanal: 'Semanal', mensal: 'Mensal' };
-const TIPO = { ok_problema: 'Está OK / Tem problema', numero: 'Número com padrão', informativo: 'Número só para registro' };
+const TIPO = {
+  ok_problema: 'Está OK / Tem problema', numero: 'Número com padrão', informativo: 'Número só para registro',
+  texto: 'Resposta escrita (texto livre)', escolha: 'Escolher uma opção', multipla: 'Marcar várias opções', escala: 'Nota em escala (1 a 5 ou 1 a 10)',
+};
+// tipos que só existem para coletar resposta (não entram na nota nem abrem pendência)
+const TIPOS_Q = ['texto', 'escolha', 'multipla', 'escala'];
 
 // ================================================================== CHECKLISTS
 async function abaChecklists(corpo) {
@@ -32,25 +37,36 @@ async function abaChecklists(corpo) {
   const { data: cks, error } = await sb.from('ck_checklists').select('*, perguntas:ck_perguntas(id, ativo)').order('ordem');
   if (error) throw error;
   limpar(corpo,
-    h('div', { class: 'acoes', style: { marginTop: 0 } }, h('button', { class: 'btn', onclick: () => formChecklist() }, '+ Novo checklist')),
+    h('div', { class: 'acoes', style: { marginTop: 0 } },
+      h('button', { class: 'btn', onclick: () => formChecklist({}, 'checklist') }, '+ Novo checklist'),
+      h('button', { class: 'btn sec', onclick: () => formChecklist({}, 'questionario') }, '+ Novo questionário')),
+    h('p', { class: 'suave pequeno' }, 'Checklist: tem dia e horário, nota e pendências. Questionário: formulário avulso para coletar respostas (texto, escolhas, notas), sem horário, que os usuários preenchem quando quiserem.'),
     estado.setores.map((s) => {
       const meus = cks.filter((c) => c.setor_id === s.id);
       return h('div', { class: 'bloco' },
         h('h2', null, s.nome),
         meus.length ? meus.map((c) => h('div', { class: `admin-perg ${c.ativo ? '' : 'inativa'}` },
           h('div', { class: 'txt' },
-            h('b', null, c.nome),
-            h('div', { class: 'suave pequeno' }, `${FREQ[c.frequencia]}, ${c.dias_semana.map((d) => NOMES_DIAS[d]).join(' ')}, das ${hhmm(c.janela_inicio)} às ${hhmm(c.janela_fim)}. ${c.perguntas.filter((p) => p.ativo).length} perguntas ativas. Versão ${c.versao}.`)),
+            h('b', null, c.nome), c.tipo === 'questionario' ? h('span', { class: 'etiqueta neutra', style: { marginLeft: '.5rem' } }, 'Questionário') : null,
+            h('div', { class: 'suave pequeno' }, c.tipo === 'questionario'
+              ? `Avulso${c.valido_ate ? `, até ${c.valido_ate.split('-').reverse().join('/')}` : ', sem data final'}. ${c.perguntas.filter((p) => p.ativo).length} perguntas ativas.${c.ativo ? '' : ' Desativado.'}`
+              : `${FREQ[c.frequencia]}, ${c.dias_semana.map((d) => NOMES_DIAS[d]).join(' ')}, das ${hhmm(c.janela_inicio)} às ${hhmm(c.janela_fim)}. ${c.perguntas.filter((p) => p.ativo).length} perguntas ativas. Versão ${c.versao}.`)),
           h('button', { class: 'btn sec peq', onclick: () => formChecklist(c) }, 'Editar'),
+          h('button', { class: 'btn sec peq', onclick: () => duplicarChecklist(c) }, 'Duplicar'),
           h('button', { class: 'btn peq', onclick: () => { abertoChecklist = c.id; abaChecklists(corpo); } }, 'Perguntas')))
           : h('p', { class: 'suave' }, 'Nenhum checklist.'));
     }));
 }
 
-function formChecklist(c = {}) {
+function formChecklist(c = {}, tipoNovo = 'checklist') {
+  const tipo = c.tipo || tipoNovo;
+  const questionario = tipo === 'questionario';
+  const rotulo = questionario ? 'questionário' : 'checklist';
   modal((fechar) => {
     const nome = h('input', { type: 'text', value: c.nome || '' });
     const setor = h('select', null, estado.setores.map((s) => h('option', { value: s.id, selected: c.setor_id === s.id }, s.nome)));
+    const descricao = h('textarea', { rows: 2, placeholder: 'Para que serve este questionário (aparece na tela inicial)' }); descricao.value = c.descricao || '';
+    const validoAte = h('input', { type: 'date', value: c.valido_ate || '' });
     const freq = h('select', null, Object.entries(FREQ).map(([v, n]) => h('option', { value: v, selected: (c.frequencia || 'diario') === v }, n)));
     const ini = h('input', { type: 'time', value: hhmm(c.janela_inicio) || '06:00' });
     const fim = h('input', { type: 'time', value: hhmm(c.janela_fim) || '18:00' });
@@ -61,24 +77,73 @@ function formChecklist(c = {}) {
       h('input', { type: 'checkbox', checked: diasSel.has(i), onchange: (e) => (e.target.checked ? diasSel.add(i) : diasSel.delete(i)) }), n)));
     const msg = h('div');
     return h('div', null,
-      h('h2', null, c.id ? 'Editar checklist' : 'Novo checklist'), msg,
-      campo('Nome', nome), campo('Setor', setor), campo('Frequência', freq),
-      h('div', { class: 'linha-campos' }, campo('Janela: início', ini), campo('Janela: fim', fim)),
-      h('div', { class: 'campo' }, h('span', { style: { fontWeight: 700 } }, 'Dias'), dias),
+      h('h2', null, c.id ? `Editar ${rotulo}` : `Novo ${rotulo}`), msg,
+      campo('Nome', nome), campo('Setor', setor, questionario ? 'O setor que vê as respostas. Use "Duplicar" para oferecer o mesmo questionário a outros setores.' : null),
+      questionario ? [campo('Descrição', descricao), campo('Pode ser respondido até', validoAte, 'Vazio = sem data final')]
+        : [campo('Frequência', freq),
+          h('div', { class: 'linha-campos' }, campo('Janela: início', ini), campo('Janela: fim', fim)),
+          h('div', { class: 'campo' }, h('span', { style: { fontWeight: 700 } }, 'Dias'), dias)],
       campo('Ordem na tela', ordem),
       h('label', { class: 'check' }, ativo, 'Ativo'),
       h('div', { class: 'acoes' },
         h('button', { class: 'btn sec', onclick: fechar }, 'Cancelar'),
         h('button', { class: 'btn', onclick: async () => {
-          if (!nome.value.trim()) return limpar(msg, h('div', { class: 'erro-msg' }, 'Dê um nome ao checklist.'));
-          if (!diasSel.size) return limpar(msg, h('div', { class: 'erro-msg' }, 'Escolha pelo menos um dia.'));
-          if (fim.value <= ini.value) return limpar(msg, h('div', { class: 'erro-msg' }, 'O fim da janela precisa ser depois do início.'));
-          const reg = { nome: nome.value.trim(), setor_id: setor.value, frequencia: freq.value, janela_inicio: ini.value, janela_fim: fim.value,
-            dias_semana: [...diasSel].sort(), ordem: Number(ordem.value) || 0, ativo: ativo.checked, atualizado_em: new Date().toISOString() };
+          if (!nome.value.trim()) return limpar(msg, h('div', { class: 'erro-msg' }, `Dê um nome ao ${rotulo}.`));
+          if (!questionario) {
+            if (!diasSel.size) return limpar(msg, h('div', { class: 'erro-msg' }, 'Escolha pelo menos um dia.'));
+            if (fim.value <= ini.value) return limpar(msg, h('div', { class: 'erro-msg' }, 'O fim da janela precisa ser depois do início.'));
+          }
+          const reg = { nome: nome.value.trim(), setor_id: setor.value, ordem: Number(ordem.value) || 0, ativo: ativo.checked, atualizado_em: new Date().toISOString() };
+          if (questionario) {
+            Object.assign(reg, { tipo: 'questionario', frequencia: 'avulso', janela_inicio: '00:00', janela_fim: '23:59', dias_semana: [0, 1, 2, 3, 4, 5, 6],
+              descricao: descricao.value.trim() || null, valido_ate: validoAte.value || null });
+          } else {
+            Object.assign(reg, { tipo: 'checklist', frequencia: freq.value, janela_inicio: ini.value, janela_fim: fim.value, dias_semana: [...diasSel].sort() });
+          }
+          if (c.id) { delete reg.tipo; } // o tipo não muda depois de criado
           const { error } = c.id ? await sb.from('ck_checklists').update(reg).eq('id', c.id) : await sb.from('ck_checklists').insert(reg);
           if (error) return limpar(msg, h('div', { class: 'erro-msg' }, msgErro(error)));
-          fechar(); toast('Checklist salvo.'); recarregar();
+          fechar(); toast(`${questionario ? 'Questionário' : 'Checklist'} salvo.`); recarregar();
         } }, 'Salvar')));
+  });
+}
+
+// copia checklist/questionário (com todas as perguntas) para outros setores, ou para o mesmo setor
+function duplicarChecklist(c) {
+  modal((fechar) => {
+    const marcados = new Set();
+    const msg = h('div');
+    const lista = estado.setores.filter((s) => s.ativo).map((s) => h('label', { class: 'check' },
+      h('input', { type: 'checkbox', onchange: (e) => (e.target.checked ? marcados.add(s.id) : marcados.delete(s.id)) }),
+      s.id === c.setor_id ? `${s.nome} (cópia no mesmo setor)` : s.nome));
+    return h('div', null,
+      h('h2', null, `Duplicar "${c.nome}"`),
+      h('p', { class: 'suave pequeno' }, 'Cria uma cópia com todas as perguntas para cada setor marcado. Depois você pode editar cada cópia.'),
+      msg, lista,
+      h('div', { class: 'acoes' },
+        h('button', { class: 'btn sec', onclick: fechar }, 'Cancelar'),
+        h('button', { class: 'btn', onclick: async (ev) => {
+          if (!marcados.size) return limpar(msg, h('div', { class: 'erro-msg' }, 'Marque pelo menos um setor.'));
+          ev.target.disabled = true;
+          try {
+            const { data: pergs, error: e0 } = await sb.from('ck_perguntas').select('*').eq('checklist_id', c.id).order('ordem');
+            if (e0) throw e0;
+            for (const setorId of marcados) {
+              const novoId = uuid();
+              const { id: _i, versao: _v, criado_em: _c, atualizado_em: _a, perguntas: _p, ...base } = c;
+              const { error: e1 } = await sb.from('ck_checklists').insert({
+                ...base, id: novoId, setor_id: setorId, nome: setorId === c.setor_id ? `${c.nome} (cópia)` : c.nome });
+              if (e1) throw e1;
+              if (pergs.length) {
+                const { error: e2 } = await sb.from('ck_perguntas').insert(pergs.map(({ id: _x, checklist_id: _y, criado_em: _z, atualizado_em: _w, ...q }) => ({ ...q, checklist_id: novoId })));
+                if (e2) throw e2;
+              }
+            }
+            fechar(); toast('Cópia criada.'); recarregar();
+          } catch (e) {
+            ev.target.disabled = false; limpar(msg, h('div', { class: 'erro-msg' }, msgErro(e)));
+          }
+        } }, 'Duplicar')));
   });
 }
 
@@ -106,7 +171,9 @@ async function telaPerguntas(corpo, checklistId) {
         h('button', { 'aria-label': 'Descer', disabled: i === pergs.length - 1, onclick: () => mover(i, 1) }, '▼')),
       h('div', { class: 'txt' },
         h('div', null, h('b', null, `${i + 1}. `), p.texto),
-        h('div', { class: 'suave pequeno' }, [TIPO[p.tipo], p.tipo !== 'informativo' ? `peso ${p.peso}` : null, p.critico ? 'crítico' : null,
+        h('div', { class: 'suave pequeno' }, [TIPO[p.tipo], TIPOS_Q.includes(p.tipo) ? (p.obrigatoria === false ? 'opcional' : 'obrigatória') : null,
+          p.tipo === 'escolha' || p.tipo === 'multipla' ? `${(p.opcoes || []).length} opções` : null,
+          p.tipo !== 'informativo' && !TIPOS_Q.includes(p.tipo) ? `peso ${p.peso}` : null, p.critico ? 'crítico' : null,
           p.permite_na ? 'aceita "Não usamos hoje"' : null, p.foto_obrigatoria === 'sempre' ? 'foto sempre' : null,
           p.foto_referencia_url ? 'tem foto do certo' : null].filter(Boolean).join(', '))),
       h('button', { class: 'btn sec peq', onclick: () => formPergunta(c, p, () => telaPerguntas(corpo, checklistId)) }, 'Editar'),
@@ -137,6 +204,13 @@ function formPergunta(c, p, depois) {
       .map(([v, n]) => h('option', { value: v, selected: (p.foto_obrigatoria || 'se_problema') === v }, n)));
     const pend = h('input', { type: 'checkbox', checked: !!p.mostra_pendencias });
     const ativo = h('input', { type: 'checkbox', checked: p.ativo !== false });
+    const opcoesTxt = h('textarea', { rows: 5, placeholder: 'Uma opção por linha, por exemplo:\nManhã\nTarde\nNoite' });
+    opcoesTxt.value = Array.isArray(p.opcoes) ? p.opcoes.join('\n') : '';
+    const escalaSel = h('select', null, [[5, '1 a 5'], [10, '1 a 10']].map(([v, n]) => h('option', { value: v, selected: Number(p.valor_max || 5) === v }, n)));
+    const obrig = h('input', { type: 'checkbox', checked: p.obrigatoria !== false });
+    const camposOpcoes = h('div', null, campo('Opções de resposta', opcoesTxt, 'Pelo menos duas. Quem responde escolhe entre elas.'));
+    const camposEscala = h('div', null, campo('Escala', escalaSel, '1 = pior, o maior número = melhor'));
+    const linhaObrig = h('label', { class: 'check' }, obrig, 'Resposta obrigatória (desmarque para permitir pular)');
     const camposNumero = h('div', null,
       h('div', { class: 'linha-campos' }, campo('Unidade', unidade), campo('Mínimo', vmin, 'vazio = sem mínimo'), campo('Máximo', vmax, 'vazio = sem máximo')),
       campo('Texto do padrão (aparece na tela)', padrao));
@@ -148,7 +222,17 @@ function formPergunta(c, p, depois) {
       limpar(prevRef);
     };
     mostrarRef();
-    const ajustarTipo = () => { camposNumero.classList.toggle('oculto', tipo.value === 'ok_problema'); };
+    // campos de checklist (peso, crítico, foto...) ficam escondidos nas perguntas de questionário
+    const blocoChecklist = [];
+    const ajustarTipo = () => {
+      const t = tipo.value;
+      const q = TIPOS_Q.includes(t);
+      camposNumero.classList.toggle('oculto', !['numero', 'informativo'].includes(t));
+      camposOpcoes.classList.toggle('oculto', !['escolha', 'multipla'].includes(t));
+      camposEscala.classList.toggle('oculto', t !== 'escala');
+      linhaObrig.classList.toggle('oculto', !q);
+      blocoChecklist.forEach((el) => el.classList.toggle('oculto', q));
+    };
     tipo.addEventListener('change', ajustarTipo); ajustarTipo();
     critico.addEventListener('change', () => { if (critico.checked) peso.value = '3'; });
 
@@ -158,11 +242,17 @@ function formPergunta(c, p, depois) {
       campo('Como conferir', como),
       campo('Bloco', bloco),
       campo('Tipo', tipo),
-      camposNumero,
-      h('div', { class: 'linha-campos' }, campo('Peso', peso), campo('Foto', foto)),
-      h('label', { class: 'check' }, critico, 'Item crítico (problema deixa a nota vermelha e avisa a gerência)'),
-      h('label', { class: 'check' }, na, 'Aceita "Não usamos hoje"'),
-      h('label', { class: 'check' }, pend, 'Mostrar a lista de pendências abertas do setor nesta pergunta'),
+      camposNumero, camposOpcoes, camposEscala, linhaObrig,
+      ...(() => {
+        const els = [
+          h('div', { class: 'linha-campos' }, campo('Peso', peso), campo('Foto', foto)),
+          h('label', { class: 'check' }, critico, 'Item crítico (problema deixa a nota vermelha e avisa a gerência)'),
+          h('label', { class: 'check' }, na, 'Aceita "Não usamos hoje"'),
+          h('label', { class: 'check' }, pend, 'Mostrar a lista de pendências abertas do setor nesta pergunta')];
+        blocoChecklist.push(...els);
+        ajustarTipo();
+        return els;
+      })(),
       h('label', { class: 'check' }, ativo, 'Ativa'),
       h('div', { class: 'campo' },
         h('span', { style: { fontWeight: 700 } }, 'Foto "Assim é o certo"'),
@@ -184,17 +274,25 @@ function formPergunta(c, p, depois) {
           if (tipo.value === 'numero' && num(vmin.value) === null && num(vmax.value) === null) {
             return limpar(msg, h('div', { class: 'erro-msg' }, 'Pergunta de número com padrão precisa de mínimo ou máximo.'));
           }
+          const ehQ = TIPOS_Q.includes(tipo.value);
+          let opcoes = null;
+          if (['escolha', 'multipla'].includes(tipo.value)) {
+            opcoes = [...new Set(opcoesTxt.value.split('\n').map((x) => x.trim()).filter(Boolean))];
+            if (opcoes.length < 2) return limpar(msg, h('div', { class: 'erro-msg' }, 'Escreva pelo menos duas opções diferentes, uma por linha.'));
+          }
           ev.target.disabled = true;
           try {
-            if (fotoNova) fotoRef = await enviarArquivo(`referencia/${id}.jpg`, fotoNova);
+            if (fotoNova) fotoRef = await enviarArquivo(`referencia/${id}.jpg`, fotoNova, { sobrescrever: true });
             const reg = {
               id, checklist_id: c.id, ordem: p.ordem ?? 0, texto: texto.value.trim(), como_conferir: como.value.trim() || null,
               bloco: bloco.value.trim() || null, tipo: tipo.value,
-              unidade: tipo.value === 'ok_problema' ? null : unidade.value.trim() || null,
-              valor_min: tipo.value === 'numero' ? num(vmin.value) : null, valor_max: tipo.value === 'numero' ? num(vmax.value) : null,
+              unidade: ['numero', 'informativo'].includes(tipo.value) ? unidade.value.trim() || null : null,
+              valor_min: tipo.value === 'numero' ? num(vmin.value) : tipo.value === 'escala' ? 1 : null,
+              valor_max: tipo.value === 'numero' ? num(vmax.value) : tipo.value === 'escala' ? Number(escalaSel.value) : null,
               texto_padrao: tipo.value === 'numero' ? padrao.value.trim() || null : null,
-              peso: Number(peso.value), critico: critico.checked, permite_na: na.checked,
-              foto_obrigatoria: tipo.value === 'informativo' ? 'nunca' : foto.value, mostra_pendencias: pend.checked, ativo: ativo.checked,
+              opcoes, obrigatoria: ehQ ? obrig.checked : true,
+              peso: ehQ ? 1 : Number(peso.value), critico: ehQ ? false : critico.checked, permite_na: ehQ ? false : na.checked,
+              foto_obrigatoria: ehQ || tipo.value === 'informativo' ? 'nunca' : foto.value, mostra_pendencias: ehQ ? false : pend.checked, ativo: ativo.checked,
               foto_referencia_url: fotoRef,
             };
             const { error } = novo ? await sb.from('ck_perguntas').insert(reg) : await sb.from('ck_perguntas').update(reg).eq('id', id);
@@ -310,6 +408,7 @@ async function abaAjustes(corpo) {
   let motivos = [];
   try { motivos = JSON.parse(cfg.cr_motivos_reprogramacao || '[]'); } catch { motivos = []; }
   const txtMotivos = h('textarea', { rows: 6 }); txtMotivos.value = motivos.join('\n');
+  const vapidInput = h('input', { type: 'text', value: cfg.vapid_public_key || '', placeholder: 'Cole a chave pública (começa com B...)', autocomplete: 'off' });
   const salvarCfg = async (chave, valor) => {
     const { error: e } = await sb.from('ck_config').update({ valor }).eq('chave', chave);
     if (e) return toast(msgErro(e));
@@ -328,8 +427,15 @@ async function abaAjustes(corpo) {
         salvarCfg('cr_motivos_reprogramacao', JSON.stringify(lista));
       } }, 'Salvar motivos')),
     h('div', { class: 'bloco' },
+      h('h2', null, 'Avisos no celular (push)'),
+      h('p', { class: 'suave pequeno' }, cfg.vapid_public_key
+        ? 'Chave cadastrada. Os usuários já podem ativar os avisos na aba Avisos, desde que a Edge Function ck-push e o agendamento estejam ligados (ver README).'
+        : 'Ainda sem chave: os avisos só aparecem dentro do app. Gere a chave com scripts/gerar-vapid.mjs e cole a chave PÚBLICA aqui.'),
+      campo('Chave pública VAPID', vapidInput),
+      h('button', { class: 'btn sec peq', onclick: () => salvarCfg('vapid_public_key', vapidInput.value.trim()) }, 'Salvar chave')),
+    h('div', { class: 'bloco' },
       h('h2', null, 'Prazos e avisos'),
-      data.filter((c) => !['cr_gestor_pode_editar', 'cr_motivos_reprogramacao'].includes(c.chave)).map((c) => {
+      data.filter((c) => !['cr_gestor_pode_editar', 'cr_motivos_reprogramacao', 'vapid_public_key'].includes(c.chave)).map((c) => {
         const v = h('input', { type: 'number', min: 1, value: c.valor });
         return h('div', { class: 'admin-perg' },
           h('div', { class: 'txt' }, c.descricao || c.chave),

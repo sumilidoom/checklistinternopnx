@@ -8,7 +8,7 @@ import { h, limpar, toast, hojeISO, somarDias, dataBR, dataHora, numBR, STATUS_P
 const f = { setor: '', checklist: '', ini: null, fim: null };
 let dados = null;
 
-function carregarScript(src) {
+export function carregarScript(src) {
   return new Promise((ok, falha) => {
     if (document.querySelector(`script[src="${src}"]`)) return ok();
     const s = document.createElement('script');
@@ -72,14 +72,14 @@ async function buscar() {
     return q;
   };
   const execucoes = await buscarTudo(() => filtrar(sb.from('ck_execucoes')
-    .select('id, data_ref, hora_aparelho, enviado_em, dentro_janela, nota, semaforo, teve_critico, qtd_ok, qtd_problema, qtd_na, setor_id, checklist_id, checklist:ck_checklists(nome), usuario:ck_perfis(nome)'))
+    .select('id, data_ref, hora_aparelho, enviado_em, dentro_janela, nota, semaforo, teve_critico, qtd_ok, qtd_problema, qtd_na, atraso_envio_min, setor_id, checklist_id, checklist:ck_checklists(nome, tipo), usuario:ck_perfis(nome)'))
     .order('hora_aparelho'));
   const ids = execucoes.map((e) => e.id);
   const respostas = [];
   for (let i = 0; i < ids.length; i += 150) { // lotes, para a URL não ficar grande demais
     const lote = ids.slice(i, i + 150);
     respostas.push(...await buscarTudo(() => sb.from('ck_respostas')
-      .select('execucao_id, ordem_copia, texto_pergunta_copia, tipo_copia, unidade_copia, peso_copia, critico_copia, resposta, valor_numerico, descricao, resolvido_na_hora')
+      .select('execucao_id, ordem_copia, texto_pergunta_copia, tipo_copia, unidade_copia, peso_copia, critico_copia, resposta, valor_numerico, valor_max_copia, valor_texto, opcoes_escolhidas, descricao, resolvido_na_hora')
       .in('execucao_id', lote).order('ordem_copia')));
   }
   let qp = () => {
@@ -130,11 +130,16 @@ function linhas() {
   const { execucoes, respostas, pendencias, pessoas } = dados;
   const exec = Object.fromEntries(execucoes.map((e) => [e.id, e]));
   const nome = (id) => pessoas.find((p) => p.id === id)?.nome || '';
-  const respTxt = (r) => r.tipo_copia === 'informativo' ? 'Registro' : { ok: 'Está OK', problema: 'Tem problema', na: 'Não usamos hoje' }[r.resposta] || '';
+  const TIPOS_Q = ['texto', 'escolha', 'multipla', 'escala'];
+  const respostaQ = (r) => r.valor_texto || (r.opcoes_escolhidas || []).join('; ')
+    || (r.tipo_copia === 'escala' && r.valor_numerico !== null ? `${Number(r.valor_numerico)} de ${Number(r.valor_max_copia ?? 5)}` : '');
+  const respTxt = (r) => TIPOS_Q.includes(r.tipo_copia) ? 'Questionário' : r.tipo_copia === 'informativo' ? 'Registro' : { ok: 'Está OK', problema: 'Tem problema', na: 'Não usamos hoje' }[r.resposta] || '';
   return {
     checklists: execucoes.map((e) => ({
-      'Dia': dataBR(e.data_ref), 'Setor': setorNome(e.setor_id), 'Checklist': e.checklist?.nome || '', 'Gestor': e.usuario?.nome || '',
-      'Preenchido em': dataHora(e.hora_aparelho), 'No horário': e.dentro_janela ? 'Sim' : 'Não',
+      'Dia': dataBR(e.data_ref), 'Setor': setorNome(e.setor_id), 'Tipo': e.checklist?.tipo === 'questionario' ? 'Questionário' : 'Checklist',
+      'Checklist': e.checklist?.nome || '', 'Gestor': e.usuario?.nome || '',
+      'Preenchido em': dataHora(e.hora_aparelho), 'Enviado depois (min)': e.atraso_envio_min ?? '',
+      'No horário': e.checklist?.tipo === 'questionario' ? '' : e.dentro_janela ? 'Sim' : 'Não',
       'Nota': e.nota === null ? '' : Number(e.nota), 'Semáforo': NOME_SEMAFORO[e.semaforo] || '', 'Item crítico com problema': e.teve_critico ? 'Sim' : 'Não',
       'Está OK': e.qtd_ok, 'Com problema': e.qtd_problema, 'Não usamos': e.qtd_na,
     })),
@@ -143,7 +148,8 @@ function linhas() {
       return {
         'Dia': dataBR(e.data_ref), 'Setor': setorNome(e.setor_id), 'Checklist': e.checklist?.nome || '', 'Pergunta': r.texto_pergunta_copia,
         'Peso': r.peso_copia, 'Crítico': r.critico_copia ? 'Sim' : 'Não', 'Resposta': respTxt(r),
-        'Valor': r.valor_numerico === null ? '' : Number(r.valor_numerico), 'Unidade': r.unidade_copia || '',
+        'Valor': r.valor_numerico === null || r.tipo_copia === 'escala' ? '' : Number(r.valor_numerico), 'Unidade': r.unidade_copia || '',
+        'Resposta do questionário': respostaQ(r),
         'O que aconteceu': r.descricao || '', 'Resolvido na hora': r.resposta === 'problema' ? (r.resolvido_na_hora ? 'Sim' : 'Não') : '',
       };
     }),

@@ -5,12 +5,14 @@ import { rascunhos } from '../idb.js';
 import { enfileirar, sincronizar } from '../sync.js';
 import { urlAssinada, sb } from '../supa.js';
 import { tirarFoto, novoGravador, urlBlob } from '../media.js';
-import { calcularNota, respostaEfetiva, dentroPadrao, NOME_SEMAFORO } from '../nota.js';
-import { h, limpar, toast, modal, verFoto, uuid, hojeISO } from '../ui.js';
+import { calcularNota, respostaEfetiva, dentroPadrao, ehTipoQuestionario, questionarioRespondido, NOME_SEMAFORO } from '../nota.js';
+import { rascunhoVigente } from '../rascunho.js';
+import { h, limpar, toast, modal, verFoto, uuid, hojeISO, dataBR } from '../ui.js';
 import { carregarPendenciasSetor } from './inicio.js';
 import { ic } from '../icones.js';
 
-let ck, r, raiz, gravador, timerGravacao;
+let ck, r, raiz, gravador, timerGravacao, baseEmTela;
+const ehQuestionario = () => ck.tipo === 'questionario';
 
 export async function render(el, [checklistId]) {
   raiz = el;
@@ -21,9 +23,23 @@ export async function render(el, [checklistId]) {
       h('a', { class: 'btn sec', href: '#/inicio' }, 'Voltar ao início')));
     return;
   }
+  if (ehQuestionario() && ck.valido_ate && ck.valido_ate < hojeISO()) {
+    limpar(el, h('main', null, h('div', { class: 'erro-msg' }, `Este questionário foi encerrado em ${dataBR(ck.valido_ate)}.`),
+      h('a', { class: 'btn sec', href: '#/inicio' }, 'Voltar ao início')));
+    return;
+  }
+  // quando este celular baixou o cadastro: o servidor só exige as perguntas que já existiam nesse momento
+  baseEmTela = estado.baseEm ? new Date(estado.baseEm).toISOString() : null;
   r = await rascunhos.get(ck.id);
+  // rascunho de outro dia (ou de outra pessoa) não vale: começa um novo
+  if (r && !rascunhoVigente(ck, r, { hoje: hojeISO(), usuarioId: estado.sessao?.user?.id })) {
+    await rascunhos.del(ck.id);
+    r = null;
+    toast('O rascunho antigo deste checklist foi descartado. Comece de novo.', 5000);
+  }
   if (!r) {
-    r = { checklist_id: ck.id, id: uuid(), setor_id: ck.setor_id, versao: ck.versao, criado_em: new Date().toISOString(), idx: 0, respostas: {} };
+    r = { checklist_id: ck.id, id: uuid(), setor_id: ck.setor_id, versao: ck.versao, criado_em: new Date().toISOString(),
+      data_ref: hojeISO(), usuario_id: estado.sessao?.user?.id || null, idx: 0, respostas: {} };
     await salvar();
   }
   // perguntas que saíram do checklist depois que o rascunho começou
@@ -38,8 +54,14 @@ const perguntas = () => ck.perguntas;
 const resp = (p) => (r.respostas[p.id] ||= { fotos: { problema: [], depois: [], evidencia: [] } });
 
 // ------------------------------------------------------------------ regras
+const MSG_QUESTIONARIO = { texto: 'Escreva a resposta', escolha: 'Escolha uma opção', multipla: 'Marque pelo menos uma opção', escala: 'Escolha uma nota' };
+
 function falta(p) {
   if (p.automatica) return null;
+  if (ehTipoQuestionario(p.tipo)) {
+    if (questionarioRespondido(p, r.respostas[p.id])) return null;
+    return p.obrigatoria === false ? null : MSG_QUESTIONARIO[p.tipo];
+  }
   const x = r.respostas[p.id];
   if (!x) return p.tipo === 'informativo' ? 'Digite o número' : p.tipo === 'numero' ? 'Digite o número' : 'Escolha uma resposta';
   if (p.tipo === 'informativo') return (x.valor_numerico === '' || x.valor_numerico == null) ? 'Digite o número' : null;
@@ -81,7 +103,7 @@ function topo(total, noResumo) {
       h('div', { class: 'contador' }, noResumo ? 'Resumo' : `${r.idx + 1} de ${total}`)),
     h('div', { class: 'fatias', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': total, 'aria-valuenow': perguntas().filter(completa).length },
       perguntas().map((p, i) => {
-        const e = completa(p) ? respostaEfetiva(p, r.respostas[p.id]) : null;
+        const e = completa(p) ? (respostaEfetiva(p, r.respostas[p.id]) || (ehTipoQuestionario(p.tipo) ? 'info' : null)) : null;
         const cls = [e === 'info' ? 'info' : e || '', i === r.idx ? 'atual' : ''].join(' ');
         return h('button', { class: cls, disabled: i > limite, 'aria-label': `Pergunta ${i + 1}`, onclick: () => irPara(i) });
       })));
@@ -93,9 +115,10 @@ function telaPergunta(p) {
     p.bloco ? h('div', { class: 'bloco-nome' }, p.bloco) : null,
     p.critico ? h('div', { class: 'critico-aviso' }, ic('alerta', 14), 'Item crítico') : null,
     h('h1', { class: 'texto', tabindex: '-1' }, p.texto),
+    ehTipoQuestionario(p.tipo) && p.obrigatoria === false ? h('p', { class: 'suave pequeno' }, 'Opcional: pode pular.') : null,
     (p.como_conferir || p.foto_referencia_url) ? h('div', { class: 'como-conferir' },
       h('div', null,
-        h('b', null, 'Como conferir'),
+        h('b', null, ehQuestionario() ? 'Orientação' : 'Como conferir'),
         p.como_conferir || null,
         p.foto_referencia_url ? h('div', null, h('button', { class: 'ver-certo', onclick: () => verCerto(p) }, ic('imagem', 16), 'Ver como é o certo')) : null)) : null);
 
@@ -103,6 +126,10 @@ function telaPergunta(p) {
 
   if (p.automatica) {
     area.append(respostaAutomatica(p));
+    return area;
+  }
+  if (ehTipoQuestionario(p.tipo)) {
+    area.append(campoQuestionario(p));
     return area;
   }
   if (p.tipo === 'ok_problema') {
@@ -120,6 +147,48 @@ function telaPergunta(p) {
   desenharDinamico(p, dinamico);
   if (x && p.tipo === 'informativo') { /* nada a mais */ }
   return area;
+}
+
+// ---- perguntas de questionário: texto livre, escolha única, múltipla escolha e escala ----
+function campoQuestionario(p) {
+  const y = resp(p);
+  const opcoes = Array.isArray(p.opcoes) ? p.opcoes : [];
+
+  if (p.tipo === 'texto') {
+    const caixa = h('textarea', { 'aria-label': p.texto, placeholder: 'Escreva aqui', maxlength: 2000, rows: 5 });
+    caixa.value = y.valor_texto || '';
+    caixa.addEventListener('input', async () => { y.valor_texto = caixa.value; await salvar(); atualizarRodape(p); });
+    return h('div', null, caixa);
+  }
+
+  if (p.tipo === 'escala') {
+    const max = Number(p.valor_max) || 5;
+    return h('div', null,
+      h('div', { class: 'escala', role: 'radiogroup', 'aria-label': p.texto },
+        Array.from({ length: max }, (_, i) => i + 1).map((n) => h('button', {
+          type: 'button', class: 'opcao escala-n', role: 'radio', 'aria-checked': y.valor_numerico === n ? 'true' : 'false', 'aria-pressed': y.valor_numerico === n ? 'true' : 'false',
+          onclick: async () => { y.valor_numerico = n; await salvar(); desenhar(); },
+        }, String(n)))),
+      h('div', { class: 'escala-legenda suave pequeno' }, h('span', null, '1 = pior'), h('span', null, `${max} = melhor`)));
+  }
+
+  const multipla = p.tipo === 'multipla';
+  const escolhidas = () => (y.opcoes_escolhidas ||= []);
+  return h('div', { class: 'opcoes-lista', role: multipla ? 'group' : 'radiogroup', 'aria-label': p.texto },
+    multipla ? h('p', { class: 'suave pequeno' }, 'Pode marcar mais de uma.') : null,
+    opcoes.map((o) => {
+      const marcado = escolhidas().includes(o);
+      return h('button', {
+        type: 'button', class: 'opcao opcao-lista', 'aria-pressed': marcado ? 'true' : 'false',
+        onclick: async () => {
+          if (multipla) y.opcoes_escolhidas = marcado ? escolhidas().filter((x) => x !== o) : [...escolhidas(), o];
+          else y.opcoes_escolhidas = [o];
+          await salvar();
+          desenhar();
+          if (!multipla) setTimeout(() => proxima(), 280); // escolha única: passa sozinho para a próxima
+        },
+      }, h('span', { class: 'caixa-marca', 'aria-hidden': 'true' }, marcado ? ic('ok', 14) : null), o);
+    }));
 }
 
 function botaoResp(p, valor, emoji, rotulo) {
@@ -340,7 +409,7 @@ function rodape(p, noResumo) {
   const voltar = h('button', { class: 'btn sec voltar', disabled: r.idx === 0, onclick: () => irPara(r.idx - 1) }, ic('voltar', 18), 'Voltar');
   if (noResumo) {
     const pronto = perguntas().every(completa);
-    dentro.append(voltar, h('button', { class: 'btn', id: 'btn-enviar', disabled: !pronto, onclick: enviar }, 'Enviar checklist'));
+    dentro.append(voltar, h('button', { class: 'btn', id: 'btn-enviar', disabled: !pronto, onclick: enviar }, ehQuestionario() ? 'Enviar questionário' : 'Enviar checklist'));
   } else {
     const ultima = r.idx === perguntas().length - 1;
     dentro.append(voltar, h('button', { class: 'btn', id: 'btn-proxima', onclick: proxima }, ultima ? 'Ver resumo' : 'Próxima', ic('seta', 18)));
@@ -381,13 +450,23 @@ async function proxima() {
 }
 
 // ------------------------------------------------------------------ resumo e envio
+// resposta de questionário em uma linha (resumo)
+function textoQuestionario(p, x) {
+  if (!questionarioRespondido(p, x)) return p.obrigatoria === false ? ' (em branco)' : '';
+  if (p.tipo === 'texto') return ' ' + (x.valor_texto.trim().length > 80 ? x.valor_texto.trim().slice(0, 80) + '…' : x.valor_texto.trim());
+  if (p.tipo === 'escala') return ` ${x.valor_numerico} de ${Number(p.valor_max) || 5}`;
+  return ' ' + x.opcoes_escolhidas.join(', ');
+}
+
 function telaResumo() {
   const n = calcularNota(perguntas(), r.respostas);
   const problemas = perguntas().filter((p) => respostaEfetiva(p, r.respostas[p.id]) === 'problema');
   const incompletas = perguntas().filter((p) => !completa(p));
   return h('div', null,
     h('h1', { tabindex: '-1', style: { marginTop: '.6rem' } }, 'Confira antes de enviar'),
-    h('div', { class: 'bloco centro' },
+    ehQuestionario() ? h('div', { class: 'bloco centro' },
+      h('p', null, h('b', null, perguntas().filter((p) => questionarioRespondido(p, r.respostas[p.id])).length), ` de ${perguntas().length} perguntas respondidas.`))
+    : [h('div', { class: 'bloco centro' },
       n.nota === null ? h('p', { class: 'suave' }, 'Sem itens que contam nota.')
         : [h('div', { class: 'nota-grande' }, String(n.nota).replace('.', ',')),
           h('div', { class: `semaforo ${n.semaforo}`, style: { marginTop: '.4rem', fontSize: '1.2rem' } }, NOME_SEMAFORO[n.semaforo]),
@@ -395,7 +474,7 @@ function telaResumo() {
     h('div', { class: 'resumo-numeros' },
       h('div', { class: 'ok' }, h('b', null, n.ok), 'Está OK'),
       h('div', { class: 'prob' }, h('b', null, n.problema), 'Com problema'),
-      h('div', { class: 'na' }, h('b', null, n.na), 'Não usamos')),
+      h('div', { class: 'na' }, h('b', null, n.na), 'Não usamos'))],
     incompletas.length ? h('div', { class: 'erro-msg' }, `Faltam ${incompletas.length} pergunta(s). Toque nelas abaixo para completar.`) : null,
     problemas.length ? h('div', { class: 'bloco' },
       h('h2', null, 'Problemas encontrados'),
@@ -411,14 +490,17 @@ function telaResumo() {
       perguntas().map((p, i) => {
         const x = r.respostas[p.id];
         const e = completa(p) ? respostaEfetiva(p, x) : null;
-        const marca = (!e && p.automatica) ? h('span', { class: 'marca' }, ic('nuvem', 15))
+        const opcionalVazio = !e && ehTipoQuestionario(p.tipo) && p.obrigatoria === false && completa(p);
+        const marca = opcionalVazio ? h('span', { class: 'marca' }, ic('na', 15))
+          : (!e && p.automatica) ? h('span', { class: 'marca' }, ic('nuvem', 15))
           : h('span', { class: `marca ${e === 'ok' || e === 'problema' ? e : !e ? 'falta' : ''}` }, ic({ ok: 'ok', problema: 'problema', na: 'na', info: 'numero' }[e] || 'alerta', 15));
-        const valor = (p.tipo !== 'ok_problema' && x && x.valor_numerico != null) ? ` ${String(x.valor_numerico).replace('.', ',')} ${p.unidade || ''}` : '';
+        const valor = ehTipoQuestionario(p.tipo) ? textoQuestionario(p, x)
+          : (p.tipo !== 'ok_problema' && x && x.valor_numerico != null) ? ` ${String(x.valor_numerico).replace('.', ',')} ${p.unidade || ''}` : '';
         return h('button', { class: 'linha-resp', style: { width: '100%', background: 'none', border: 0, borderBottom: '1px solid var(--linha)', textAlign: 'left', cursor: 'pointer' }, onclick: () => irPara(i) },
           marca,
           h('span', { class: 'txt' }, p.texto, valor ? h('b', null, valor) : null, !e ? h('div', { class: 'pequeno', style: { color: 'var(--problema)' } }, falta(p)) : null));
       })),
-    h('p', { class: 'suave pequeno centro' }, 'Depois de enviado, o checklist não pode ser alterado. Só recebe comentários.'));
+    h('p', { class: 'suave pequeno centro' }, `Depois de enviado, o ${ehQuestionario() ? 'questionário' : 'checklist'} não pode ser alterado. Só recebe comentários.`));
 }
 
 async function enviar() {
@@ -431,6 +513,10 @@ async function enviar() {
     const x = r.respostas[p.id];
     const e = respostaEfetiva(p, x);
     if (p.automatica) return { pergunta_id: p.id, resposta: null, fotos: [] };
+    if (ehTipoQuestionario(p.tipo)) {
+      return { pergunta_id: p.id, resposta: null, valor_texto: x?.valor_texto?.trim() || null,
+        opcoes_escolhidas: x?.opcoes_escolhidas?.length ? x.opcoes_escolhidas : null, valor_numerico: x?.valor_numerico ?? null, fotos: [] };
+    }
     const base = { pergunta_id: p.id, resposta: e === 'info' ? null : e, valor_numerico: x.valor_numerico ?? null, fotos: [] };
     if (e === 'na') base.valor_numerico = null;
     if (e === 'ok' && p.foto_obrigatoria === 'sempre') {
@@ -451,13 +537,14 @@ async function enviar() {
   await enfileirar({
     id: r.id,
     nome: `${setorNome(ck.setor_id)}: ${ck.nome}`,
+    questionario: ehQuestionario(),
     setor_id: ck.setor_id,
     data_ref: hojeISO(agora),
-    payload: { id: r.id, checklist_id: ck.id, hora_aparelho: agora.toISOString(), respostas },
+    payload: { id: r.id, checklist_id: ck.id, hora_aparelho: agora.toISOString(), base_em: baseEmTela, respostas },
     arquivos,
   });
   await rascunhos.del(ck.id);
-  toast(navigator.onLine ? 'Enviando checklist…' : 'Salvo no celular. Vai enviar sozinho quando a internet voltar.', 4500);
+  toast(navigator.onLine ? (ehQuestionario() ? 'Enviando questionário…' : 'Enviando checklist…') : 'Salvo no celular. Vai enviar sozinho quando a internet voltar.', 4500);
   location.hash = '#/inicio';
   sincronizar();
 }

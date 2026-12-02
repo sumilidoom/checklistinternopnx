@@ -4,7 +4,7 @@ import { h, limpar, toast, dataHora } from '../ui.js';
 import { ic } from '../icones.js';
 import { ativarPush, pushAtivo, atualizarNaoLidos } from '../app.js';
 
-const ICONE = { temperatura: 'termometro', critico: 'alerta', pendencia_aberta: 'pendencia', pendencia_vencida: 'relogio', pendencia_resolvida: 'ok', pendencia_reaberta: 'voltar', atraso: 'relogio' };
+const ICONE = { temperatura: 'termometro', critico: 'alerta', pendencia_aberta: 'pendencia', pendencia_vencida: 'relogio', pendencia_resolvida: 'ok', pendencia_reaberta: 'voltar', atraso: 'relogio', comentario: 'aviso' };
 
 export async function render(main) {
   const pushBox = h('div', { class: 'bloco' });

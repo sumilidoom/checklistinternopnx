@@ -5,18 +5,17 @@ import { esqueleto } from '../ui.js';
 import { kv, rascunhos } from '../idb.js';
 import { itensFila, tentarDeNovo, descartar } from '../sync.js';
 import { ic } from '../icones.js';
-import { h, limpar, agoraLocal, minutos, hhmm, inicioSemana, inicioMes, dataHora, confirmar, toast, NOMES_DIAS } from '../ui.js';
+import { inicioPeriodo, rascunhoVigente } from '../rascunho.js';
+import { h, limpar, agoraLocal, minutos, hhmm, dataHora, dataBR, confirmar, toast, NOMES_DIAS } from '../ui.js';
 
 let avisouOffline = false;
 
-export function inicioPeriodo(ck, hoje) {
-  return ck.frequencia === 'diario' ? hoje : ck.frequencia === 'semanal' ? inicioSemana(hoje) : inicioMes(hoje);
-}
+export { inicioPeriodo };
 
 export async function render(main) {
   carregarBase().catch(() => {});
   const hoje = agoraLocal().iso;
-  const meus = ehGerencia() ? estado.checklists : estado.checklists.filter((c) => c.setor_id === estado.perfil.setor_id);
+  const meus = meusChecklists().filter((c) => c.tipo !== 'questionario');
   const chavePend = 'pend_setor_' + estado.perfil.setor_id;
 
   // 1) mostra na hora o que está guardado no celular
@@ -29,7 +28,7 @@ export async function render(main) {
   // 2) busca o atual (as duas consultas juntas) e redesenha só se mudou
   const [e2, p2] = await Promise.all([
     meus.length ? sb.from('ck_execucoes').select('id, checklist_id, data_ref, nota, semaforo, enviado_em')
-      .gte('data_ref', [inicioSemana(hoje), inicioMes(hoje)].sort()[0])
+      .gte('data_ref', [inicioPeriodo({ frequencia: 'semanal' }, hoje), inicioPeriodo({ frequencia: 'mensal' }, hoje)].sort()[0])
       .in('checklist_id', meus.map((c) => c.id)).order('enviado_em', { ascending: false })
       .then((r) => r.data) : Promise.resolve([]),
     ehGerencia() ? Promise.resolve([]) : carregarPendenciasSetor().catch(() => null),
@@ -41,12 +40,19 @@ export async function render(main) {
   }
 }
 
+const meusChecklists = () => (ehGerencia() ? estado.checklists : estado.checklists.filter((c) => c.setor_id === estado.perfil.setor_id));
+
 async function desenhar(main, execs, pendLista) {
   const agora = agoraLocal();
   const hoje = agora.iso;
-  const meus = ehGerencia() ? estado.checklists : estado.checklists.filter((c) => c.setor_id === estado.perfil.setor_id);
+  const todos = meusChecklists();
+  const meus = todos.filter((c) => c.tipo !== 'questionario');
+  const questionarios = todos.filter((c) => c.tipo === 'questionario' && (!c.valido_ate || c.valido_ate >= hoje));
   const fila = await itensFila();
-  const rasc = Object.fromEntries((await rascunhos.todos()).map((r) => [r.checklist_id, r]));
+  const usuarioId = estado.sessao?.user?.id;
+  // rascunho de outro dia ou de outra pessoa não aparece como "Continuar"
+  const rasc = Object.fromEntries((await rascunhos.todos()).map((r) => [r.checklist_id, r])
+    .filter(([id, r]) => { const ck = estado.checklists.find((c) => c.id === id); return ck && rascunhoVigente(ck, r, { hoje, usuarioId }); }));
 
   const status = (ck) => {
     const ini = inicioPeriodo(ck, hoje);
@@ -116,6 +122,25 @@ async function desenhar(main, execs, pendLista) {
     conteudo.push(h('details', { style: { marginTop: '1rem' } },
       h('summary', { class: 'suave', style: { cursor: 'pointer', padding: '.5rem 0' } }, `Outros checklists (${outros.length})`),
       h('div', { class: 'lista' }, outros.map((x) => item(x.ck, x.st)))));
+  }
+
+  // questionários: sempre disponíveis, quantas vezes precisar
+  if (questionarios.length) {
+    const itemQuest = (ck) => {
+      const r = rasc[ck.id];
+      const esperando = fila.filter((f) => !f.rpc && f.payload.checklist_id === ck.id).length;
+      let detalhe = r ? `Continuar: ${Object.keys(r.respostas || {}).length} de ${ck.perguntas.length} respondidas`
+        : `${ck.perguntas.length} perguntas${ck.valido_ate ? `, até ${dataBR(ck.valido_ate)}` : ''}`;
+      if (esperando) detalhe += `. ${esperando} esperando envio`;
+      return h('a', { class: 'item-ck', href: `#/preencher/${ck.id}` },
+        h('div', { class: 'corpo' },
+          h('div', { class: 'nome' }, ck.nome, ehGerencia() ? h('span', { class: 'suave' }, ` (${setorNome(ck.setor_id)})`) : null),
+          ck.descricao ? h('div', { class: 'detalhe' }, ck.descricao) : null,
+          h('div', { class: 'detalhe' }, detalhe)),
+        h('span', { class: 'etiqueta neutra' }, r ? 'Continuar' : 'Responder'), ic('seta', 18));
+    };
+    conteudo.push(h('div', { class: 'secao-titulo' }, h('h2', null, 'Questionários')),
+      h('div', { class: 'lista' }, questionarios.map(itemQuest)));
   }
 
   // pendências do setor

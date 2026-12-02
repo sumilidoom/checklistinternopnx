@@ -19,9 +19,16 @@ supabase/
     003_regras.sql           envio do checklist, nota, pendências, alertas, painel
     004_seed_checklists.sql  setores, 8 checklists e 58 perguntas iniciais
     005_agendamentos.sql     rotinas a cada 10 min e envio de push a cada 1 min
+    006 a 010                desempenho, módulo Cronogramas e checklist automático
+    011_envio_e_questionarios.sql   regras de envio (completude, limite de hora, 1 por período) + questionários
+    012_pendencias_comentarios.sql  trilha de pendências, reatribuir, prazo com motivo, aviso de comentário
+    013_push_e_storage.sql          push confiável e evidências protegidas
+  tests/database/            testes do banco (pgTAP): supabase test db
   functions/
     ck-admin-usuarios/       cria usuários e redefine PIN (só gerência)
     ck-push/                 envia as notificações push
+tests/                       testes do app (Node): npm test
+scripts/gerar-vapid.mjs      gera as chaves das notificações push
 web/                         o app (pasta publicada no Cloudflare Pages)
   js/config.js               URL e chave do Supabase  <- preencher
 ```
@@ -33,7 +40,9 @@ de outros sistemas (ex.: `epi_*` do Estoque PI) sem conflito.
 
 ### 1. Banco de dados
 No Supabase, abra **SQL Editor** e rode, nesta ordem:
-`001_tabelas.sql`, `002_seguranca.sql`, `003_regras.sql`, `004_seed_checklists.sql`.
+`001_tabelas.sql`, `002_seguranca.sql`, `003_regras.sql`, `004_seed_checklists.sql` e depois as migrações
+`006` a `009`, `011`, `012` e `013` (a `005` e a `010` são os agendamentos, passo 3). A `011` substitui a função de
+envio das migrações `003` e `009`: sempre vale a mais nova.
 
 ### 2. Edge Functions
 Com o [Supabase CLI](https://supabase.com/docs/guides/cli) instalado, na pasta do repositório:
@@ -88,6 +97,16 @@ A cada `git push` na `main`, o Cloudflare publica a nova versão. Ao mudar arqui
 - **Fotos "Assim é o certo":** cadastre em cada pergunta pelo Admin.
 - **Prazos das pendências:** Admin > Ajustes (24 h crítico, 72 h demais).
 
+## Questionários
+Além dos checklists (com dia, horário, nota e pendências), a gerência cria **questionários**: formulários avulsos para
+coletar respostas, que os usuários preenchem quando quiserem, quantas vezes precisar.
+- **Admin > Checklists e questionários > + Novo questionário**: nome, setor, descrição e, se quiser, a data final.
+  Cada questionário pertence a um setor (é esse setor que vê as respostas); use **Duplicar** para oferecê-lo a outros setores.
+- Tipos de pergunta: **resposta escrita**, **escolher uma opção**, **marcar várias opções** e **nota em escala** (1 a 5 ou 1 a 10).
+  Dá para marcar a pergunta como opcional. Os tipos de checklist (Está OK / Tem problema, número com padrão) também funcionam.
+- Aparece na tela inicial, em **Questionários**. Não tem janela de horário, não gera atraso, não entra na nota
+  nem no painel de aderência. As respostas ficam no **Histórico**, nos **Relatórios** (Excel/PDF) e funcionam offline como o resto.
+
 ## Regras principais
 - **Nota** = soma dos pesos "Está OK" ÷ soma dos pesos respondidos × 100 (sem "Não usamos hoje"
   e sem itens informativos). Item crítico com problema limita a nota a 74.
@@ -95,6 +114,12 @@ A cada `git push` na `main`, o Cloudflare publica a nova versão. Ao mudar arqui
 - A nota é calculada no banco (`ck_enviar_execucao`), que também valida: problema exige
   descrição (texto ou áudio), foto e decisão "resolvi / preciso de ajuda".
 - O checklist enviado não pode ser editado (não existe permissão de update), só comentado.
+- O servidor só aceita o envio quando **todas as perguntas ativas foram respondidas** (as criadas depois que o celular
+  baixou o cadastro não contam), quando o preenchimento tem **no máximo 48 horas** (Admin > Ajustes) e quando o
+  checklist **ainda não foi enviado no período** (dia, semana ou mês). O atraso entre preencher e enviar fica registrado.
+- Rascunho de outro dia (ou de outra pessoa) é descartado. A fila de envio é presa ao usuário: no mesmo celular, o
+  checklist de uma pessoa só sai quando ela entrar de novo.
+- Fotos e áudios de checklist enviado não podem ser sobrescritos (só a gerência sobrescreve arquivos no Storage).
 - As respostas guardam cópia do texto, peso e crítico da pergunta: editar no Admin não altera
   o histórico.
 - "No horário" usa a hora em que o gestor concluiu no celular (vale para envio offline).
@@ -108,10 +133,44 @@ A cada `git push` na `main`, o Cloudflare publica a nova versão. Ao mudar arqui
 | Item crítico com problema | Gestor do setor + Gerência |
 | Checklist não enviado até o fim da janela | Gestor do setor; após 2 h, Gerência também |
 | Pendência vencida | Gestor responsável + Gerência |
+| Comentário em pendência | Quem abriu + gestor do setor responsável |
+| Comentário em checklist | Gestor do setor + quem enviou (+ Gerência, se o autor não for dela) |
 
 Os alertas ficam na aba **Avisos** do app e chegam como push em quem ativou os avisos no
-celular. No iPhone, o push só funciona com o app instalado pela opção
+celular (ver **Ativar as notificações push** abaixo). No iPhone, o push só funciona com o app instalado pela opção
 "Adicionar à Tela de Início" do Safari (iOS 16.4 ou mais novo).
+
+## Ativar as notificações push
+Enquanto isto não for feito, os avisos só aparecem dentro do app.
+1. `node scripts/gerar-vapid.mjs` (não precisa instalar nada). Guarde a chave privada: ela vai só no Supabase.
+2. `supabase secrets set VAPID_PUBLIC_KEY=<publica> VAPID_PRIVATE_KEY=<privada> VAPID_SUBJECT=mailto:ti@pannemix.com.br`
+   e `supabase functions deploy ck-push --no-verify-jwt`.
+3. Cole a chave **pública** em **Admin > Ajustes > Avisos no celular** (ou em `web/js/config.js`). Não precisa publicar o app de novo.
+4. No SQL Editor: guarde a chave service_role no Vault (`select vault.create_secret('<CHAVE_SERVICE_ROLE>', 'ck_service_role');`),
+   troque `<PROJETO>` em `005_agendamentos.sql` e rode o trecho do `ck-push`.
+5. Cada usuário toca em **Ativar avisos** na aba Avisos, no próprio celular.
+
+A função `ck-push` tenta de novo quando o serviço de push falha por um erro passageiro (até 5 vezes) e remove sozinha
+os aparelhos que foram desinscritos.
+
+## Temperaturas
+Menu **Temperaturas**: todas as leituras em °C dos checklists (câmaras, túnel, água...), com gráfico por ponto de medição,
+a faixa do padrão, as leituras fora do padrão e exportação para Excel. Serve de registro para auditoria. Cada gestor vê o
+próprio setor; a gerência vê todos.
+
+## Pendências: trilha, prazo e reatribuição
+- Cada pendência tem uma linha do tempo (aberta, em andamento, resolvida, confirmada, reaberta, prazo alterado, passada
+  para outro setor), com quem fez e quando.
+- Alterar o prazo (gerência) exige o motivo, que fica registrado como comentário.
+- O setor responsável (ou a gerência) pode **passar a pendência para outro setor**, também com motivo.
+
+## Testes
+```bash
+npm test             # app: regras de nota, rascunho, chaves VAPID (Node 20+)
+supabase test db     # banco: envio, questionários, pendências, comentários, Storage (precisa do Supabase CLI e Docker)
+```
+Os testes do banco ficam em `supabase/tests/database/`. A cada `git push` o GitHub Actions roda os dois
+(`.github/workflows/testes.yml`).
 
 ## Módulo Cronogramas (limpeza programada + manutenção preventiva)
 Aba **Cronogramas** no mesmo site, com o mesmo login, fotos, modo offline e avisos.

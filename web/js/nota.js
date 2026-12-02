@@ -6,8 +6,21 @@ export function dentroPadrao(valor, min, max) {
   return (min === null || min === undefined || v >= Number(min)) && (max === null || max === undefined || v <= Number(max));
 }
 
+// perguntas de questionário: não entram na nota nem abrem pendência
+export const TIPOS_QUESTIONARIO = ['texto', 'escolha', 'multipla', 'escala'];
+export const ehTipoQuestionario = (tipo) => TIPOS_QUESTIONARIO.includes(tipo);
+
+// pergunta de questionário já tem resposta?
+export function questionarioRespondido(pergunta, r) {
+  if (!r) return false;
+  if (pergunta.tipo === 'texto') return !!(r.valor_texto && r.valor_texto.trim());
+  if (pergunta.tipo === 'escala') return r.valor_numerico !== null && r.valor_numerico !== undefined && r.valor_numerico !== '';
+  return Array.isArray(r.opcoes_escolhidas) && r.opcoes_escolhidas.length > 0;
+}
+
 // resposta efetiva: número fora do padrão vira "problema"
 export function respostaEfetiva(pergunta, r) {
+  if (ehTipoQuestionario(pergunta.tipo)) return questionarioRespondido(pergunta, r) ? 'info' : null;
   if (!r) return null;
   if (pergunta.tipo === 'informativo') return 'info';
   if (r.resposta === 'na') return 'na';

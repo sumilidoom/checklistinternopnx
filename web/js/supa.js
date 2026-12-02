@@ -20,13 +20,18 @@ export async function urlAssinada(caminho) {
   return (await urlsAssinadas([caminho]))[caminho];
 }
 
-export async function enviarArquivo(caminho, blob) {
+// Envia um arquivo novo. Por padrão NÃO sobrescreve: foto de checklist já enviado não pode ser trocada
+// (o Storage só deixa a gerência sobrescrever, ex.: foto "Assim é o certo"). Se o arquivo já existe no
+// mesmo caminho, devolve o caminho sem erro: o nome inclui o id do envio, então é o mesmo arquivo de uma
+// tentativa anterior que foi interrompida.
+export async function enviarArquivo(caminho, blob, { sobrescrever = false } = {}) {
   const { error } = await sb.storage.from(BUCKET).upload(caminho, blob, {
-    upsert: true, contentType: blob.type || 'application/octet-stream', cacheControl: '3600',
+    upsert: sobrescrever, contentType: blob.type || 'application/octet-stream', cacheControl: '3600',
   });
-  if (error) throw error;
+  if (error && !(!sobrescrever && jaExiste(error))) throw error;
   return caminho;
 }
+const jaExiste = (e) => /already exists|Duplicate|resource already exists/i.test(e?.message || '') || String(e?.statusCode) === '409';
 
 // Mensagem amigável a partir de erro do Supabase
 export function msgErro(e) {
