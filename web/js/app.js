@@ -3,7 +3,7 @@ import { estado, carregarBase, ehGerencia, setorNome } from './estado.js';
 import { h, limpar, toast, confirmar } from './ui.js';
 import { ic } from './icones.js';
 import { sincronizar, aoMudarFila, itensFila } from './sync.js';
-import { fila, limparTudo } from './idb.js';
+import { limparTudo } from './idb.js';
 import { DOMINIO_LOGIN, VAPID_PUBLIC_KEY } from './config.js';
 
 import * as inicio from './telas/inicio.js';
@@ -16,13 +16,15 @@ import * as relatorios from './telas/relatorios.js';
 import * as admin from './telas/admin.js';
 import * as cronogramas from './telas/cronogramas.js';
 import * as executar from './telas/executar.js';
+import * as temperaturas from './telas/temperaturas.js';
+import * as resultados from './telas/resultados.js';
 
 const app = document.getElementById('app');
 
 // ---------------------------------------------------------------- rotas
 const ROTAS = [
   { re: /^#\/inicio$/, tela: inicio, nav: 'inicio' },
-  { re: /^#\/preencher\/([\w-]+)$/, tela: preencher, cheia: true },
+  { re: /^#\/preencher\/([\w-]+)(?:\/([\w-]+))?$/, tela: preencher, cheia: true },
   { re: /^#\/pendencias$/, tela: pendencias, nav: 'pendencias' },
   { re: /^#\/pendencias\/([\w-]+)$/, tela: pendencias, nav: 'pendencias' },
   { re: /^#\/historico$/, tela: historico, nav: 'historico' },
@@ -32,31 +34,39 @@ const ROTAS = [
   { re: /^#\/relatorios$/, tela: relatorios, nav: 'relatorios', gerencia: true, largo: true },
   { re: /^#\/admin(?:\/(\w+))?$/, tela: admin, nav: 'admin', gerencia: true, largo: true },
   { re: /^#\/cronogramas(?:\/([\w-]+))?(?:\/([\w-]+))?$/, tela: cronogramas, nav: 'cronogramas', largo: true },
+  { re: /^#\/resultados$/, tela: resultados, nav: 'resultados', largo: true },
+  { re: /^#\/temperaturas$/, tela: temperaturas, nav: 'temperaturas', largo: true },
   { re: /^#\/executar\/([\w-]+)$/, tela: executar, cheia: true },
 ];
 
 // [id, link, ícone, nome, grupo]
 const NAV_GESTOR = [
-  ['inicio', '#/inicio', 'hoje', 'Checklists de hoje', null],
+  ['inicio', '#/inicio', 'hoje', 'Início', null],
+  ['resultados', '#/resultados', 'painel', 'Resultados das áreas', null],
   ['pendencias', '#/pendencias', 'pendencia', 'Pendências', null],
   ['historico', '#/historico', 'historico', 'Histórico do setor', null],
   ['cronogramas', '#/cronogramas', 'cronograma', 'Cronogramas', null],
+  ['temperaturas', '#/temperaturas', 'termometro', 'Temperaturas', null],
   ['alertas', '#/alertas', 'aviso', 'Avisos', null],
 ];
 const NAV_GERENCIA = [
   ['painel', '#/painel', 'painel', 'Painel', 'Acompanhamento'],
-  ['inicio', '#/inicio', 'hoje', 'Checklists de hoje', 'Acompanhamento'],
+  ['resultados', '#/resultados', 'painel', 'Resultados das áreas', 'Acompanhamento'],
+  ['inicio', '#/inicio', 'hoje', 'Início', 'Acompanhamento'],
   ['pendencias', '#/pendencias', 'pendencia', 'Pendências', 'Acompanhamento'],
   ['historico', '#/historico', 'historico', 'Histórico', 'Acompanhamento'],
   ['cronogramas', '#/cronogramas', 'cronograma', 'Cronogramas', 'Acompanhamento'],
+  ['temperaturas', '#/temperaturas', 'termometro', 'Temperaturas', 'Acompanhamento'],
   ['relatorios', '#/relatorios', 'relatorio', 'Relatórios', 'Gestão'],
   ['admin', '#/admin', 'admin', 'Cadastros', 'Gestão'],
   ['alertas', '#/alertas', 'aviso', 'Avisos', 'Gestão'],
 ];
-const NOMES_ROTA = { inicio: 'Checklists de hoje', pendencias: 'Pendências', historico: 'Histórico', alertas: 'Avisos', painel: 'Painel', relatorios: 'Relatórios', admin: 'Cadastros', cronogramas: 'Cronogramas' };
+const NOMES_ROTA = { inicio: 'Início', resultados: 'Resultados das áreas', pendencias: 'Pendências', historico: 'Histórico', alertas: 'Avisos', painel: 'Painel', relatorios: 'Relatórios', admin: 'Cadastros', cronogramas: 'Cronogramas', temperaturas: 'Temperaturas' };
 
 let naoLidos = 0;
 let qtdFila = 0;
+let filaIdadeH = 0; // há quantas horas o item mais antigo da fila está esperando
+let avisouFilaParada = false;
 
 async function rotear() {
   if (!estado.sessao) return telaLogin();
@@ -161,8 +171,9 @@ function pintarSync() {
   if (el) {
     el.className = 'sync';
     let txt = 'Em dia';
-    if (!navigator.onLine) { el.classList.add('offline'); txt = qtdFila ? `Sem internet, ${qtdFila} na fila` : 'Sem internet'; }
-    else if (qtdFila) { el.classList.add('fila'); txt = `Enviando ${qtdFila}`; }
+    const parado = qtdFila && filaIdadeH >= 6 ? `, parado há ${Math.floor(filaIdadeH)} h` : '';
+    if (!navigator.onLine) { el.classList.add('offline'); txt = qtdFila ? `Sem internet, ${qtdFila} na fila${parado}` : 'Sem internet'; }
+    else if (qtdFila) { el.classList.add('fila'); txt = `Enviando ${qtdFila}${parado}`; }
     el.title = txt;
     limpar(el, h('span', null, txt));
   }
@@ -180,14 +191,27 @@ async function atualizarNaoLidos() {
 }
 export { atualizarNaoLidos };
 
-aoMudarFila((itens) => { qtdFila = itens.length; pintarSync(); });
+aoMudarFila((itens) => {
+  qtdFila = itens.length;
+  const datas = itens.map((i) => Date.parse(i.enfileirado_em)).filter(Number.isFinite);
+  filaIdadeH = datas.length ? (Date.now() - Math.min(...datas)) / 3_600_000 : 0;
+  // checklist guardado há horas sem conseguir enviar: avisa uma vez (o limite do servidor é 48 h)
+  if (filaIdadeH >= 6 && !avisouFilaParada) {
+    avisouFilaParada = true;
+    toast('Há checklist guardado neste celular que ainda não foi enviado. Conecte à internet e deixe o app aberto.', 8000);
+  }
+  if (!qtdFila) avisouFilaParada = false;
+  pintarSync();
+});
 window.addEventListener('online', () => { estado.online = true; pintarSync(); });
 window.addEventListener('offline', () => { estado.online = false; pintarSync(); });
 window.addEventListener('ck-enviado', (e) => {
   const n = e.detail?.nota;
   if (e.detail?.rpc === 'ck_cr_registrar_execucao') toast(e.detail.no_prazo === false ? 'Tarefa registrada (com atraso).' : 'Tarefa registrada.');
+  else if (e.detail?.questionario) toast('Questionário enviado. Obrigado!');
+  else if (e.detail?.inspecao) toast(n === null || n === undefined ? 'Inspeção enviada.' : `Inspeção enviada. Nota ${String(n).replace('.', ',')}.`);
   else toast(n === null || n === undefined ? 'Checklist enviado.' : `Checklist enviado. Nota ${String(n).replace('.', ',')}.`);
-  if (/^#\/(inicio|historico|cronogramas)/.test(location.hash)) rotear();
+  if (/^#\/(inicio|historico|cronogramas|resultados)/.test(location.hash)) rotear();
 });
 window.addEventListener('ck-sessao-expirada', () => toast('Sua sessão expirou. Saia e entre de novo para enviar.', 6000));
 window.addEventListener('hashchange', rotear);
@@ -244,16 +268,24 @@ function chaveVapid(base64) {
   const raw = atob((base64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
   return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
 }
+// A chave pública vem do config.js ou, se estiver vazia, da tabela de ajustes (ck_config).
+// Assim dá para ligar os avisos sem publicar o app de novo (ver README).
+async function chavePublicaVapid() {
+  if (VAPID_PUBLIC_KEY) return VAPID_PUBLIC_KEY;
+  const { data } = await sb.from('ck_config').select('valor').eq('chave', 'vapid_public_key').maybeSingle();
+  return data?.valor || '';
+}
 export async function ativarPush() {
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
     throw new Error('Este navegador não recebe avisos. No iPhone, instale o app na tela de início primeiro.');
   }
-  if (!VAPID_PUBLIC_KEY) throw new Error('Avisos ainda não configurados (falta a chave VAPID no config.js).');
+  const chave = await chavePublicaVapid();
+  if (!chave) throw new Error('Os avisos no celular ainda não foram ligados pela TI (falta a chave VAPID).');
   const permissao = await Notification.requestPermission();
   if (permissao !== 'granted') throw new Error('Os avisos foram bloqueados. Libere nas configurações do navegador.');
   const reg = await navigator.serviceWorker.ready;
   const sub = await reg.pushManager.getSubscription()
-    || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chaveVapid(VAPID_PUBLIC_KEY) });
+    || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chaveVapid(chave) });
   const j = sub.toJSON();
   const { error } = await sb.from('ck_push_inscricoes').upsert(
     { usuario_id: estado.sessao.user.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth },
@@ -279,10 +311,11 @@ async function iniciar() {
       if (!location.hash.startsWith('#/preencher')) location.reload();
     });
   }
-  qtdFila = (await fila.todos()).length;
-
   const { data } = await sb.auth.getSession();
   estado.sessao = data.session;
+  qtdFila = (await itensFila()).length;
+  // pede ao navegador para NÃO apagar os dados do app (fila e rascunhos) quando faltar espaço ou ficar dias sem abrir
+  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if (estado.sessao) await entrar();
   else telaLogin();
 
@@ -310,6 +343,7 @@ async function entrar() {
     await sb.auth.signOut();
     return telaLogin('Seu usuário está desativado. Fale com a gerência.');
   }
+  qtdFila = (await itensFila()).length;
   await rotear();
   sincronizar();
   if (tinhaCopia && navigator.onLine) carregarBase({ forcar: true }).catch(() => {});

@@ -8,6 +8,8 @@ export const estado = {
   sessao: null,
   perfil: null,
   setores: [],
+  areas: [],        // Pão, Salgado... (inspeção da Qualidade)
+  aspectos: [],     // módulos: Higienização, BPF e pessoas, Pragas, Recebimento/estoque, Cadeia fria
   checklists: [],   // cada um com .perguntas (só ativas, em ordem)
   online: navigator.onLine,
   baseEm: 0,
@@ -16,6 +18,9 @@ export const estado = {
 export const ehGerencia = () => estado.perfil?.perfil === 'gerencia';
 export const setorNome = (id) => estado.setores.find((s) => s.id === id)?.nome || '—';
 export const checklist = (id) => estado.checklists.find((c) => c.id === id);
+export const areaNome = (id) => estado.areas.find((a) => a.id === id)?.nome || '—';
+export const aspectoPorId = (id) => estado.aspectos.find((a) => a.id === id);
+export const aspectoNome = (id) => aspectoPorId(id)?.nome || '—';
 
 const VALIDADE = 60_000; // depois de 1 min, atualiza em segundo plano
 let buscando = null;
@@ -40,17 +45,22 @@ export async function carregarBase({ forcar = false } = {}) {
 function buscarBase(uid) {
   if (buscando) return buscando;
   buscando = (async () => {
-    const [perfil, setores, cks] = await Promise.all([
+    const [perfil, setores, cks, areas, aspectos] = await Promise.all([
       sb.from('ck_perfis').select('*').eq('id', uid).maybeSingle(),
       sb.from('ck_setores').select('*').order('nome'),
       sb.from('ck_checklists').select('*, perguntas:ck_perguntas(*)').eq('ativo', true).order('ordem'),
+      sb.from('ck_areas').select('*').order('ordem'),
+      sb.from('ck_aspectos').select('*').order('ordem'),
     ]);
     if (perfil.error) throw perfil.error;
     if (setores.error) throw setores.error;
     if (cks.error) throw cks.error;
+    // áreas e aspectos só existem depois da migração 014: sem ela o app continua funcionando
     const dados = {
       perfil: perfil.data,
       setores: setores.data || [],
+      areas: areas.error ? [] : (areas.data || []),
+      aspectos: aspectos.error ? [] : (aspectos.data || []),
       checklists: (cks.data || []).map((c) => ({
         ...c,
         perguntas: (c.perguntas || []).filter((p) => p.ativo).sort((a, b) => a.ordem - b.ordem),

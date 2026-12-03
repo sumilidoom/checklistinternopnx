@@ -19,9 +19,19 @@ supabase/
     003_regras.sql           envio do checklist, nota, pendências, alertas, painel
     004_seed_checklists.sql  setores, 8 checklists e 58 perguntas iniciais
     005_agendamentos.sql     rotinas a cada 10 min e envio de push a cada 1 min
+    006 a 010                desempenho, módulo Cronogramas e checklist automático
+    011_envio_e_questionarios.sql   regras de envio (completude, limite de hora, 1 por período) + questionários
+    012_pendencias_comentarios.sql  trilha de pendências, reatribuir, prazo com motivo, aviso de comentário
+    013_push_e_storage.sql          push confiável e evidências protegidas
+    014_areas_aspectos_inspecao.sql áreas, aspectos, inspeção da Qualidade e resultados
+    015 e 016                       acesso das funções novas; chaves do push no Vault
+    017_inspecao_modulos.sql        módulos do PDF da Qualidade no lugar dos 4 aspectos iniciais
+  tests/database/            testes do banco (pgTAP): supabase test db
   functions/
     ck-admin-usuarios/       cria usuários e redefine PIN (só gerência)
     ck-push/                 envia as notificações push
+tests/                       testes do app (Node): npm test
+scripts/gerar-vapid.mjs      gera as chaves das notificações push
 web/                         o app (pasta publicada no Cloudflare Pages)
   js/config.js               URL e chave do Supabase  <- preencher
 ```
@@ -33,7 +43,9 @@ de outros sistemas (ex.: `epi_*` do Estoque PI) sem conflito.
 
 ### 1. Banco de dados
 No Supabase, abra **SQL Editor** e rode, nesta ordem:
-`001_tabelas.sql`, `002_seguranca.sql`, `003_regras.sql`, `004_seed_checklists.sql`.
+`001_tabelas.sql`, `002_seguranca.sql`, `003_regras.sql`, `004_seed_checklists.sql` e depois as migrações
+`006` a `009` e `011` a `017` (a `005` e a `010` são os agendamentos, passo 3; a `016` precisa da extensão Vault). A `014` substitui a função de
+envio das migrações `003`, `009` e `011`: sempre vale a mais nova. **Aplique as migrações antes de publicar o app.**
 
 ### 2. Edge Functions
 Com o [Supabase CLI](https://supabase.com/docs/guides/cli) instalado, na pasta do repositório:
@@ -88,6 +100,42 @@ A cada `git push` na `main`, o Cloudflare publica a nova versão. Ao mudar arqui
 - **Fotos "Assim é o certo":** cadastre em cada pergunta pelo Admin.
 - **Prazos das pendências:** Admin > Ajustes (24 h crítico, 72 h demais).
 
+## Inspeção da Qualidade por área e aspecto
+A Qualidade inspeciona cada **área** (Pão, Salgado, Confeitaria/Bolos, Estoque geral, Expedição) avaliando cinco
+**módulos** do "Checklist Qualidade Pannemix": **Higienização**, **BPF e pessoas**, **Pragas**,
+**Recebimento/estoque** e **Cadeia fria**. No sistema os módulos são os "aspectos". Cada módulo tem o campo
+"quando / onde verificar" (ex.: Higienização: antes de liberar cada área e rondas; Pragas: diariamente), que aparece para
+quem inspeciona. Áreas, módulos e perguntas são editáveis no Admin (migração `017`).
+- **Início** (para a Qualidade e a gerência): um cartão por área, com a última nota de cada aspecto. Tocar no cartão abre a
+  inspeção daquela área. As perguntas são agrupadas por aspecto, e há perguntas que valem só para algumas áreas
+  (ex.: o transporte refrigerado só na Expedição). Todas aceitam "Não se aplica", por exemplo temperatura de câmara numa
+  área que não tem câmara.
+- Cada pergunta é **Conforme / Não conforme / Não se aplica**. Não conformidade pede descrição (texto ou áudio) e foto e
+  **vira pendência** para o setor responsável pelo módulo (padrão: Higienização e Pragas -> Limpeza; BPF e pessoas e
+  Recebimento/estoque -> Produção; Cadeia fria -> Manutenção). A Qualidade pode escolher outro setor na hora. Quem inspeciona não "resolve na hora".
+- A inspeção tem **nota geral e uma nota por aspecto** (mesma regra: item crítico não conforme limita a 74).
+- **Resultados das áreas** (menu, para todos os usuários): matriz áreas x aspectos com a média do período, pendências em
+  aberto por célula, pontos de atenção, evolução por área e últimas inspeções. A gerência vê o mesmo mapa no Painel.
+  Setores avaliados (Limpeza, Manutenção, Produção) acompanham como a Qualidade avaliou o aspecto deles.
+- **Pendências** podem ser filtradas por área e aspecto; o título já traz "Área · Aspecto".
+- **Periodicidade** (Admin > Checklists, inspeções e questionários > Editar a inspeção): "sempre que a Qualidade inspecionar"
+  (padrão, sem exigir nada), ou uma inspeção por área por dia, semana ou mês. Com periodicidade, uma área não inspecionada
+  no prazo gera aviso para a Qualidade e, depois, para a gerência, e o servidor aceita só uma inspeção por área no período.
+- As perguntas vieram do campo "O que verificar" do PDF, uma por item, e são **provisórias** (temperaturas: -18 °C e 0 a 5 °C
+  a confirmar pela Qualidade): ajuste em Admin > Checklists, inspeções e questionários > Perguntas.
+  Os checklists antigos **Qualidade Diário e Semanal foram desativados** (o histórico fica); os de Produção, Manutenção e Limpeza
+  continuam, e você pode desativar os que não fizerem mais sentido.
+
+## Questionários
+Além dos checklists (com dia, horário, nota e pendências), a gerência cria **questionários**: formulários avulsos para
+coletar respostas, que os usuários preenchem quando quiserem, quantas vezes precisar.
+- **Admin > Checklists e questionários > + Novo questionário**: nome, setor, descrição e, se quiser, a data final.
+  Cada questionário pertence a um setor (é esse setor que vê as respostas); use **Duplicar** para oferecê-lo a outros setores.
+- Tipos de pergunta: **resposta escrita**, **escolher uma opção**, **marcar várias opções** e **nota em escala** (1 a 5 ou 1 a 10).
+  Dá para marcar a pergunta como opcional. Os tipos de checklist (Está OK / Tem problema, número com padrão) também funcionam.
+- Aparece na tela inicial, em **Questionários**. Não tem janela de horário, não gera atraso, não entra na nota
+  nem no painel de aderência. As respostas ficam no **Histórico**, nos **Relatórios** (Excel/PDF) e funcionam offline como o resto.
+
 ## Regras principais
 - **Nota** = soma dos pesos "Está OK" ÷ soma dos pesos respondidos × 100 (sem "Não usamos hoje"
   e sem itens informativos). Item crítico com problema limita a nota a 74.
@@ -95,6 +143,12 @@ A cada `git push` na `main`, o Cloudflare publica a nova versão. Ao mudar arqui
 - A nota é calculada no banco (`ck_enviar_execucao`), que também valida: problema exige
   descrição (texto ou áudio), foto e decisão "resolvi / preciso de ajuda".
 - O checklist enviado não pode ser editado (não existe permissão de update), só comentado.
+- O servidor só aceita o envio quando **todas as perguntas ativas foram respondidas** (as criadas depois que o celular
+  baixou o cadastro não contam), quando o preenchimento tem **no máximo 48 horas** (Admin > Ajustes) e quando o
+  checklist **ainda não foi enviado no período** (dia, semana ou mês). O atraso entre preencher e enviar fica registrado.
+- Rascunho de outro dia (ou de outra pessoa) é descartado. A fila de envio é presa ao usuário: no mesmo celular, o
+  checklist de uma pessoa só sai quando ela entrar de novo.
+- Fotos e áudios de checklist enviado não podem ser sobrescritos (só a gerência sobrescreve arquivos no Storage).
 - As respostas guardam cópia do texto, peso e crítico da pergunta: editar no Admin não altera
   o histórico.
 - "No horário" usa a hora em que o gestor concluiu no celular (vale para envio offline).
@@ -108,10 +162,45 @@ A cada `git push` na `main`, o Cloudflare publica a nova versão. Ao mudar arqui
 | Item crítico com problema | Gestor do setor + Gerência |
 | Checklist não enviado até o fim da janela | Gestor do setor; após 2 h, Gerência também |
 | Pendência vencida | Gestor responsável + Gerência |
+| Comentário em pendência | Quem abriu + gestor do setor responsável |
+| Comentário em checklist | Gestor do setor + quem enviou (+ Gerência, se o autor não for dela) |
 
 Os alertas ficam na aba **Avisos** do app e chegam como push em quem ativou os avisos no
-celular. No iPhone, o push só funciona com o app instalado pela opção
+celular (ver **Ativar as notificações push** abaixo). No iPhone, o push só funciona com o app instalado pela opção
 "Adicionar à Tela de Início" do Safari (iOS 16.4 ou mais novo).
+
+## Notificações push
+Já vêm ligadas pela migração `016` e pela Edge Function `ck-push`, sem digitar nenhuma chave:
+- O segredo do agendador é sorteado pela migração e fica no Vault (`ck_push_secret`).
+- Na primeira execução, a função `ck-push` gera o par de chaves VAPID **dentro do Supabase**: a privada fica no Vault
+  (`ck_vapid_private`) e a pública em `ck_config` (`vapid_public_key`), que o app lê sozinho. Nada vai para o repositório.
+- Os segredos são próprios dos checklists. **Não** use os segredos de função `VAPID_*` do projeto: outros sistemas
+  (agenda, transferências) usam esses nomes.
+- Para instalar em outro projeto: aplique as migrações, publique `supabase/functions/ck-push` **com verificação de JWT
+  desligada** (a função se autentica pelo segredo) e agende o `ck-push` (modelo em `005_agendamentos.sql`).
+- Cada usuário toca em **Ativar avisos** na aba Avisos, no próprio celular. No iPhone, só com o app instalado pela tela de início.
+
+A função tenta de novo quando o serviço de push falha por erro passageiro (até 5 vezes) e remove sozinha os aparelhos
+desinscritos. `scripts/gerar-vapid.mjs` só serve se você quiser gerar chaves à mão.
+
+## Temperaturas
+Menu **Temperaturas**: todas as leituras em °C dos checklists (câmaras, túnel, água...), com gráfico por ponto de medição,
+a faixa do padrão, as leituras fora do padrão e exportação para Excel. Serve de registro para auditoria. Cada gestor vê o
+próprio setor; a gerência vê todos.
+
+## Pendências: trilha, prazo e reatribuição
+- Cada pendência tem uma linha do tempo (aberta, em andamento, resolvida, confirmada, reaberta, prazo alterado, passada
+  para outro setor), com quem fez e quando.
+- Alterar o prazo (gerência) exige o motivo, que fica registrado como comentário.
+- O setor responsável (ou a gerência) pode **passar a pendência para outro setor**, também com motivo.
+
+## Testes
+```bash
+npm test             # app: regras de nota (inclusive por aspecto), rascunho, chaves VAPID (Node 20+)
+supabase test db     # banco: envio, questionários, inspeção por área, pendências, comentários, Storage (precisa do Supabase CLI e Docker)
+```
+Os testes do banco ficam em `supabase/tests/database/`. A cada `git push` o GitHub Actions roda os dois
+(`.github/workflows/testes.yml`).
 
 ## Módulo Cronogramas (limpeza programada + manutenção preventiva)
 Aba **Cronogramas** no mesmo site, com o mesmo login, fotos, modo offline e avisos.

@@ -1,20 +1,31 @@
 // Fila de envio: o checklist é salvo no aparelho e enviado quando houver internet.
 // O id da execução é gerado no celular, então reenviar nunca duplica.
+// Cada item guarda o usuário que preencheu: se outra pessoa entra no mesmo celular, o item continua
+// guardado, mas só é enviado (e só aparece) quando o dono entrar de novo.
 import { sb, enviarArquivo } from './supa.js';
 import { fila } from './idb.js';
 import { extensao } from './media.js';
+import { estado } from './estado.js';
 
 let rodando = false;
 const ouvintes = new Set();
 export const aoMudarFila = (fn) => { ouvintes.add(fn); return () => ouvintes.delete(fn); };
+
+const meuId = () => estado.sessao?.user?.id || null;
+// itens sem usuario_id são de versões antigas do app: seguem como antes
+const doUsuario = (item) => !item.usuario_id || item.usuario_id === meuId();
+
 async function avisar() {
-  const itens = await fila.todos();
+  const itens = await itensFila();
   ouvintes.forEach((fn) => fn(itens));
 }
-export const itensFila = () => fila.todos();
+// só os itens do usuário que está logado
+export const itensFila = async () => (await fila.todos()).filter(doUsuario);
+// itens de outras pessoas guardados neste celular (aviso ao sair/entrar)
+export const itensDeOutros = async () => (await fila.todos()).filter((i) => !doUsuario(i));
 
 export async function enfileirar(item) {
-  await fila.put({ ...item, tentativas: 0, erro: null });
+  await fila.put({ ...item, usuario_id: meuId(), enfileirado_em: new Date().toISOString(), tentativas: 0, erro: null });
   await avisar();
 }
 
@@ -38,10 +49,10 @@ function trocarChaves(v, caminhoDe) {
 }
 
 export async function sincronizar() {
-  if (rodando || !navigator.onLine) return;
+  if (rodando || !navigator.onLine || !meuId()) return;
   rodando = true;
   try {
-    const itens = await fila.todos();
+    const itens = await itensFila();
     for (const item of itens) {
       if (item.erro && !item.tentarDeNovo) continue; // erro de regra: espera o gestor ver
       try {
@@ -61,7 +72,7 @@ export async function sincronizar() {
         const { data, error } = await sb.rpc(item.rpc || 'ck_enviar_execucao', { p: payload });
         if (error) throw error;
         await fila.del(item.id);
-        window.dispatchEvent(new CustomEvent('ck-enviado', { detail: { id: item.id, nome: item.nome, rpc: item.rpc, ...data } }));
+        window.dispatchEvent(new CustomEvent('ck-enviado', { detail: { id: item.id, nome: item.nome, rpc: item.rpc, questionario: !!item.questionario, inspecao: !!item.inspecao, ...data } }));
       } catch (e) {
         if (erroDeRede(e)) break; // sem internet: tenta depois
         if (/jwt|token|401/i.test(e.message || '')) { window.dispatchEvent(new Event('ck-sessao-expirada')); break; }

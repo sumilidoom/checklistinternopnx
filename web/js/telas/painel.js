@@ -3,6 +3,7 @@ import { sb, msgErro, urlsAssinadas } from '../supa.js';
 import { estado, setorNome, comMemoria } from '../estado.js';
 import { semaforo, NOME_SEMAFORO } from '../nota.js';
 import { esqueleto } from '../ui.js';
+import { matriz } from './resultados.js';
 import { h, limpar, verFoto, hojeISO, somarDias, inicioMes, dataBR, dataCurta, numBR } from '../ui.js';
 
 const CORES = ['#191919', '#CB6527', '#2F55A4', '#9A9A95', '#D9AD50', '#22744A'];
@@ -37,6 +38,7 @@ export async function render(main) {
   const cron = h('div');
   main.append(cron, fotos);
   limpar(fotos, galeria(ini, fim));
+  blocoAreas(cron, ini, fim);
   blocoCronograma(cron, ini, fim);
   try {
     const d = await comMemoria(`painel:${ini}:${fim}`, async () => {
@@ -183,4 +185,16 @@ function galeria(ini, fim) {
   return h('div', { class: 'bloco' },
     h('div', { class: 'secao-titulo', style: { marginTop: 0 } }, h('h2', null, 'Fotos de problemas'), h('label', null, filtroSetor)),
     area);
+}
+
+// mapa das áreas (inspeção da Qualidade): áreas x aspectos no período do painel
+async function blocoAreas(el, ini, fim) {
+  try {
+    const { data: d, error } = await sb.rpc('ck_resultados', { p_ini: ini, p_fim: fim });
+    if (error || !d.areas.length) return;
+    const bloco = h('div', { class: 'bloco' },
+      h('div', { class: 'secao-titulo', style: { marginTop: 0 } }, h('h2', { style: { margin: 0 } }, 'Áreas e aspectos (inspeção da Qualidade)'), h('a', { href: '#/resultados' }, 'Abrir')),
+      matriz(d, () => { location.hash = '#/resultados'; }));
+    el.before(bloco); // ao lado do bloco dos cronogramas (que se redesenha sozinho)
+  } catch { /* sem a migração 014 o painel segue sem este bloco */ }
 }

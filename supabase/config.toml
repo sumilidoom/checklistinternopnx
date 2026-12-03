@@ -1,0 +1,3 @@
+# Configuração mínima para o Supabase CLI rodar localmente (supabase start / supabase test db).
+# O projeto de produção é ligado com `supabase link`; este arquivo não guarda segredo nenhum.
+project_id = "checklistinternopnx"

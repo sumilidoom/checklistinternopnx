@@ -1,0 +1,11 @@
+{
+  "name": "checklist-pannemix",
+  "private": true,
+  "type": "module",
+  "description": "Checklist dos Gestores - Pannemix. O app em web/ não tem build; este arquivo existe só para rodar os testes.",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:db": "supabase test db",
+    "vapid": "node scripts/gerar-vapid.mjs"
+  }
+}
