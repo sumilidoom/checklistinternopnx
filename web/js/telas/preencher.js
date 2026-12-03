@@ -13,7 +13,7 @@ import { ic } from '../icones.js';
 
 let ck, r, raiz, gravador, timerGravacao, baseEmTela, areaInsp, lista, chave;
 const ehQuestionario = () => ck.tipo === 'questionario';
-// inspeção da Qualidade: avalia uma ÁREA (Pão, Salgado...) em vários ASPECTOS (Limpeza, Organização...)
+// inspeção da Qualidade: avalia uma ÁREA (Pão, Salgado...) em vários ASPECTOS (Higienização, Pragas...)
 const ehInsp = () => ck.tipo === 'inspecao';
 const ROTULO_INSP = { ok: 'Conforme', problema: 'Não conforme', na: 'Não se aplica' };
 const ROTULO_CK = { ok: 'Está OK', problema: 'Tem problema', na: 'Não usamos hoje' };
@@ -44,7 +44,7 @@ export async function render(el, [checklistId, areaId]) {
         h('a', { class: 'btn sec', href: '#/inicio' }, 'Voltar ao início')));
       return;
     }
-    // só as perguntas que valem para esta área, agrupadas por aspecto (Limpeza, Organização...)
+    // só as perguntas que valem para esta área, agrupadas por aspecto (Higienização, Pragas...)
     const ordemAsp = (id) => { const i = estado.aspectos.findIndex((a) => a.id === id); return i < 0 ? 999 : i; };
     lista = ck.perguntas.filter((q) => perguntaDaArea(q, areaInsp.id))
       .sort((a, b) => ordemAsp(a.aspecto_id) - ordemAsp(b.aspecto_id) || a.ordem - b.ordem);
@@ -136,6 +136,7 @@ function telaPergunta(p) {
   const x = r.respostas[p.id];
   const area = h('div', { class: 'pergunta' },
     ehInsp() && p.aspecto_id ? h('div', { class: 'bloco-nome' }, `${areaInsp.nome} · ${aspectoNome(p.aspecto_id)}`) : p.bloco ? h('div', { class: 'bloco-nome' }, p.bloco) : null,
+    ehInsp() && aspectoPorId(p.aspecto_id)?.quando_onde ? h('p', { class: 'suave pequeno', style: { margin: '-.2rem 0 .6rem' } }, `Quando: ${aspectoPorId(p.aspecto_id).quando_onde}`) : null,
     p.critico ? h('div', { class: 'critico-aviso' }, ic('alerta', 14), 'Item crítico') : null,
     h('h1', { class: 'texto', tabindex: '-1' }, p.texto),
     ehTipoQuestionario(p.tipo) && p.obrigatoria === false ? h('p', { class: 'suave pequeno' }, 'Opcional: pode pular.') : null,

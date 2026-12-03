@@ -25,6 +25,7 @@ supabase/
     013_push_e_storage.sql          push confiável e evidências protegidas
     014_areas_aspectos_inspecao.sql áreas, aspectos, inspeção da Qualidade e resultados
     015 e 016                       acesso das funções novas; chaves do push no Vault
+    017_inspecao_modulos.sql        módulos do PDF da Qualidade no lugar dos 4 aspectos iniciais
   tests/database/            testes do banco (pgTAP): supabase test db
   functions/
     ck-admin-usuarios/       cria usuários e redefine PIN (só gerência)
@@ -43,7 +44,7 @@ de outros sistemas (ex.: `epi_*` do Estoque PI) sem conflito.
 ### 1. Banco de dados
 No Supabase, abra **SQL Editor** e rode, nesta ordem:
 `001_tabelas.sql`, `002_seguranca.sql`, `003_regras.sql`, `004_seed_checklists.sql` e depois as migrações
-`006` a `009` e `011` a `016` (a `005` e a `010` são os agendamentos, passo 3; a `016` precisa da extensão Vault). A `014` substitui a função de
+`006` a `009` e `011` a `017` (a `005` e a `010` são os agendamentos, passo 3; a `016` precisa da extensão Vault). A `014` substitui a função de
 envio das migrações `003`, `009` e `011`: sempre vale a mais nova. **Aplique as migrações antes de publicar o app.**
 
 ### 2. Edge Functions
@@ -100,14 +101,18 @@ A cada `git push` na `main`, o Cloudflare publica a nova versão. Ao mudar arqui
 - **Prazos das pendências:** Admin > Ajustes (24 h crítico, 72 h demais).
 
 ## Inspeção da Qualidade por área e aspecto
-A Qualidade inspeciona cada **área** (Pão, Salgado, Confeitaria/Bolos, Estoque geral, Expedição) avaliando quatro
-**aspectos** (Limpeza, Organização, Manutenção, Produção). Áreas, aspectos e perguntas são editáveis no Admin.
+A Qualidade inspeciona cada **área** (Pão, Salgado, Confeitaria/Bolos, Estoque geral, Expedição) avaliando cinco
+**módulos** do "Checklist Qualidade Pannemix": **Higienização**, **BPF e pessoas**, **Pragas**,
+**Recebimento/estoque** e **Cadeia fria**. No sistema os módulos são os "aspectos". Cada módulo tem o campo
+"quando / onde verificar" (ex.: Higienização: antes de liberar cada área e rondas; Pragas: diariamente), que aparece para
+quem inspeciona. Áreas, módulos e perguntas são editáveis no Admin (migração `017`).
 - **Início** (para a Qualidade e a gerência): um cartão por área, com a última nota de cada aspecto. Tocar no cartão abre a
   inspeção daquela área. As perguntas são agrupadas por aspecto, e há perguntas que valem só para algumas áreas
-  (ex.: temperatura dos cremes só na Confeitaria; congelados no Estoque e na Expedição).
+  (ex.: o transporte refrigerado só na Expedição). Todas aceitam "Não se aplica", por exemplo temperatura de câmara numa
+  área que não tem câmara.
 - Cada pergunta é **Conforme / Não conforme / Não se aplica**. Não conformidade pede descrição (texto ou áudio) e foto e
-  **vira pendência** para o setor responsável pelo aspecto (padrão: Limpeza -> Limpeza; Manutenção -> Manutenção;
-  Organização e Produção -> Produção). A Qualidade pode escolher outro setor na hora. Quem inspeciona não "resolve na hora".
+  **vira pendência** para o setor responsável pelo módulo (padrão: Higienização e Pragas -> Limpeza; BPF e pessoas e
+  Recebimento/estoque -> Produção; Cadeia fria -> Manutenção). A Qualidade pode escolher outro setor na hora. Quem inspeciona não "resolve na hora".
 - A inspeção tem **nota geral e uma nota por aspecto** (mesma regra: item crítico não conforme limita a 74).
 - **Resultados das áreas** (menu, para todos os usuários): matriz áreas x aspectos com a média do período, pendências em
   aberto por célula, pontos de atenção, evolução por área e últimas inspeções. A gerência vê o mesmo mapa no Painel.
@@ -116,9 +121,10 @@ A Qualidade inspeciona cada **área** (Pão, Salgado, Confeitaria/Bolos, Estoque
 - **Periodicidade** (Admin > Checklists, inspeções e questionários > Editar a inspeção): "sempre que a Qualidade inspecionar"
   (padrão, sem exigir nada), ou uma inspeção por área por dia, semana ou mês. Com periodicidade, uma área não inspecionada
   no prazo gera aviso para a Qualidade e, depois, para a gerência, e o servidor aceita só uma inspeção por área no período.
-- As perguntas iniciais são **provisórias**: ajuste em Admin > Checklists, inspeções e questionários > Perguntas.
-  Os checklists dos setores (Produção, Qualidade, Manutenção e Limpeza) continuam existindo; desmarque "Ativo" nos que
-  não fizerem mais sentido.
+- As perguntas vieram do campo "O que verificar" do PDF, uma por item, e são **provisórias** (temperaturas: -18 °C e 0 a 5 °C
+  a confirmar pela Qualidade): ajuste em Admin > Checklists, inspeções e questionários > Perguntas.
+  Os checklists antigos **Qualidade Diário e Semanal foram desativados** (o histórico fica); os de Produção, Manutenção e Limpeza
+  continuam, e você pode desativar os que não fizerem mais sentido.
 
 ## Questionários
 Além dos checklists (com dia, horário, nota e pendências), a gerência cria **questionários**: formulários avulsos para

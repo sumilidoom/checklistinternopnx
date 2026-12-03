@@ -53,7 +53,7 @@ export function calcularNota(perguntas, respostas) {
   return { nota, semaforo: semaforo(nota), ok, problema, na, critico };
 }
 
-// Inspeção da Qualidade: nota de cada aspecto (Limpeza, Organização...), com a mesma regra da nota geral.
+// Inspeção da Qualidade: nota de cada aspecto (Higienização, Pragas...), com a mesma regra da nota geral.
 // Devolve { [aspecto_id]: { nota, semaforo, ok, problema, na, critico } }
 export function calcularPorAspecto(perguntas, respostas) {
   const grupos = {};

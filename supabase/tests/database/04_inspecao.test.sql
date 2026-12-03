@@ -36,34 +36,34 @@ update ck_perguntas set criado_em = now() - interval '2 days';
 
 -- 1) carga inicial
 select is((select count(*)::int from ck_areas where ativo), 5, 'cinco áreas cadastradas');
-select is((select string_agg(codigo, ',' order by ordem) from ck_aspectos), 'limpeza,organizacao,manutencao,producao', 'quatro aspectos cadastrados');
+select is((select string_agg(codigo, ',' order by ordem) from ck_aspectos), 'higienizacao,bpf-pessoas,pragas,recebimento-estoque,cadeia-fria', 'cinco módulos cadastrados');
 select ok((select count(*) from ck_perguntas where checklist_id = (select id from ck_checklists where tipo = 'inspecao') and aspecto_id is not null) >= 28,
   'inspeção das áreas veio com perguntas por aspecto');
 
 -- 2) perguntas específicas de uma área não aparecem nas outras
 select is((select count(*)::int from jsonb_array_elements(pg_temp.insp('pao', gen_random_uuid())->'respostas') r
-            join ck_perguntas q on q.id = (r->>'pergunta_id')::uuid where q.texto like 'Temperatura dos cremes%'), 0,
-  'pergunta da Confeitaria não vale para o Pão');
+            join ck_perguntas q on q.id = (r->>'pergunta_id')::uuid where q.texto like 'O transporte refrigerado%'), 0,
+  'pergunta da Expedição não vale para o Pão');
 
--- 3) inspeção do Pão com uma não conformidade crítica de Limpeza
+-- 3) inspeção do Pão com uma não conformidade crítica de Pragas
 select pg_temp.eu('00000000-0000-0000-0000-0000000000d1');
-select lives_ok($$ select ck_enviar_execucao(pg_temp.insp('pao', '40000000-0000-0000-0000-000000000001', 'sinal de pragas')) $$,
+select lives_ok($$ select ck_enviar_execucao(pg_temp.insp('pao', '40000000-0000-0000-0000-000000000001', 'insetos, roedores')) $$,
   'Qualidade envia a inspeção do Pão');
 
-select is((select count(*)::int from ck_execucao_aspectos where execucao_id = '40000000-0000-0000-0000-000000000001'), 4,
-  'a inspeção gera uma nota por aspecto');
+select is((select count(*)::int from ck_execucao_aspectos where execucao_id = '40000000-0000-0000-0000-000000000001'), 5,
+  'a inspeção gera uma nota por módulo');
 select is((select nota from ck_execucao_aspectos ea join ck_aspectos a on a.id = ea.aspecto_id
-            where ea.execucao_id = '40000000-0000-0000-0000-000000000001' and a.codigo = 'manutencao'), 100.0,
-  'aspecto sem problema fica com 100');
+            where ea.execucao_id = '40000000-0000-0000-0000-000000000001' and a.codigo = 'cadeia-fria'), 100.0,
+  'módulo sem problema fica com 100');
 select ok((select nota <= 74 and teve_critico from ck_execucao_aspectos ea join ck_aspectos a on a.id = ea.aspecto_id
-            where ea.execucao_id = '40000000-0000-0000-0000-000000000001' and a.codigo = 'limpeza'),
-  'item crítico limita a nota do aspecto a 74');
+            where ea.execucao_id = '40000000-0000-0000-0000-000000000001' and a.codigo = 'pragas'),
+  'item crítico limita a nota do módulo a 74');
 
 -- 4) a não conformidade vira pendência para o setor do aspecto, com área e aspecto
 select is((select count(*)::int from ck_pendencias p
             where p.execucao_id = '40000000-0000-0000-0000-000000000001' and p.setor_responsavel = ck_setor_por_codigo('limpeza')
-              and p.area_id = (select id from ck_areas where codigo = 'pao') and p.titulo like 'Pão · Limpeza: %' and p.status = 'aberta'), 1,
-  'pendência vai para o setor Limpeza, com a área no título');
+              and p.area_id = (select id from ck_areas where codigo = 'pao') and p.titulo like 'Pão · Pragas: %' and p.status = 'aberta'), 1,
+  'pendência de Pragas vai para o setor Limpeza, com a área e o módulo no título');
 
 -- 5) pergunta de outra área é recusada
 select throws_matching($$
@@ -73,7 +73,7 @@ select throws_matching($$
       '{respostas}',
       (pg_temp.insp('pao', gen_random_uuid())->'respostas')
         || jsonb_build_array(jsonb_build_object(
-             'pergunta_id', (select id from ck_perguntas where texto like 'Temperatura dos cremes%'), 'valor_numerico', 3))
+             'pergunta_id', (select id from ck_perguntas where texto like 'O transporte refrigerado%'), 'valor_numerico', 3))
     )
   ) $$,
   'não vale para a área', 'pergunta de outra área é recusada');
@@ -82,10 +82,10 @@ select throws_matching($$
 select throws_matching($$ select ck_enviar_execucao(pg_temp.insp('pao', '40000000-0000-0000-0000-000000000003') - 'area_id') $$,
   'Escolha a área', 'inspeção sem área é recusada');
 
--- 7) a Confeitaria exige a pergunta de temperatura dos cremes
-select throws_matching($$ select ck_enviar_execucao(jsonb_set(pg_temp.insp('confeitaria', '40000000-0000-0000-0000-000000000004'), '{respostas}',
-    (select jsonb_agg(r) from jsonb_array_elements(pg_temp.insp('confeitaria', gen_random_uuid())->'respostas') r
-      where (r->>'pergunta_id')::uuid <> (select id from ck_perguntas where texto like 'Temperatura dos cremes%')))) $$,
+-- 7) a Expedição exige a pergunta de transporte refrigerado
+select throws_matching($$ select ck_enviar_execucao(jsonb_set(pg_temp.insp('expedicao', '40000000-0000-0000-0000-000000000004'), '{respostas}',
+    (select jsonb_agg(r) from jsonb_array_elements(pg_temp.insp('expedicao', gen_random_uuid())->'respostas') r
+      where (r->>'pergunta_id')::uuid <> (select id from ck_perguntas where texto like 'O transporte refrigerado%')))) $$,
   'Faltam respostas', 'falta pergunta específica da área');
 
 -- 8) frequência diária: uma inspeção por área por dia (outra área pode)
@@ -101,12 +101,12 @@ select throws_matching($$ select ck_enviar_execucao(pg_temp.insp('estoque', '400
   'outro setor', 'gestor de outro setor não envia inspeção');
 
 -- 10) resultados: matriz 5 áreas x 4 aspectos, visível para qualquer usuário
-select is(jsonb_array_length(ck_resultados(current_date - 7, current_date + 1)->'celulas'), 20, 'matriz com 20 células');
+select is(jsonb_array_length(ck_resultados(current_date - 7, current_date + 1)->'celulas'), 25, 'matriz com 25 células (5 áreas x 5 módulos)');
 
 select is((select (c->>'pend_abertas')::int from jsonb_array_elements(ck_resultados(current_date - 7, current_date + 1)->'celulas') c
             where c->>'area_id' = (select id::text from ck_areas where codigo = 'pao')
-              and c->>'aspecto_id' = (select id::text from ck_aspectos where codigo = 'limpeza')), 1,
-  'a célula Pão x Limpeza mostra a pendência em aberto');
+              and c->>'aspecto_id' = (select id::text from ck_aspectos where codigo = 'pragas')), 1,
+  'a célula Pão x Pragas mostra a pendência em aberto');
 
 -- 11) inspeção semanal: as áreas que ainda não foram inspecionadas geram aviso de atraso para a Qualidade
 update ck_checklists set frequencia = 'semanal', janela_fim = '00:01', dias_semana = '{0,1,2,3,4,5,6}' where tipo = 'inspecao';

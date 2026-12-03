@@ -1,5 +1,5 @@
 // Resultados das áreas: como a Qualidade avaliou cada ÁREA (Pão, Salgado...) em cada ASPECTO
-// (Limpeza, Organização, Manutenção, Produção). Todos os usuários veem as notas; o detalhe de cada
+// (Higienização, BPF e pessoas, Pragas, Recebimento/estoque, Cadeia fria). Todos os usuários veem as notas; o detalhe de cada
 // inspeção segue as regras de acesso normais (Qualidade, gerência e setores com pendência).
 import { sb, msgErro } from '../supa.js';
 import { estado, setorNome, comMemoria } from '../estado.js';

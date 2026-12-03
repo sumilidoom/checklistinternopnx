@@ -34,7 +34,7 @@ export async function render(main) {
       .in('checklist_id', meus.map((c) => c.id)).order('enviado_em', { ascending: false })
       .then((r) => r.data) : Promise.resolve([]),
     ehGerencia() ? Promise.resolve([]) : carregarPendenciasSetor().catch(() => null),
-    // últimas inspeções por área, com a nota de cada aspecto (Limpeza, Organização...)
+    // últimas inspeções por área, com a nota de cada aspecto (Higienização, Pragas...)
     insps.length ? sb.from('ck_execucoes')
       .select('id, checklist_id, area_id, data_ref, nota, semaforo, enviado_em, aspectos:ck_execucao_aspectos(aspecto_id, nota, semaforo)')
       .in('checklist_id', insps.map((c) => c.id)).gte('data_ref', somarDias(hoje, -60)).order('enviado_em', { ascending: false }).limit(120)
@@ -110,7 +110,7 @@ async function desenhar(main, execs, pendLista, inspExecs = []) {
   if (!ehGerencia() && !ehQualidade && estado.areas.length) {
     conteudo.push(h('a', { class: 'item-ck', href: '#/resultados' },
       h('div', { class: 'corpo' }, h('div', { class: 'nome' }, 'Resultados das áreas'),
-        h('div', { class: 'detalhe' }, 'Como a Qualidade avaliou Limpeza, Organização, Manutenção e Produção em cada área.')),
+        h('div', { class: 'detalhe' }, 'Como a Qualidade avaliou cada módulo (Higienização, Pragas, Cadeia fria...) em cada área.')),
       ic('seta', 18)));
   }
 
@@ -233,7 +233,7 @@ function blocoInspecao(ck, { fila, rasc, inspExecs, hoje }) {
   });
   return [
     h('div', { class: 'secao-titulo' }, h('h2', null, ck.nome), h('a', { href: '#/resultados' }, 'Ver resultados')),
-    h('p', { class: 'suave' }, ck.descricao || 'Escolha a área e avalie os aspectos.'
+    h('p', { class: 'suave' }, ck.descricao || 'Escolha a área e avalie cada módulo.'
       + (ini ? ` ${feitas} de ${areas.length} áreas feitas ${ck.frequencia === 'diario' ? 'hoje' : ck.frequencia === 'semanal' ? 'nesta semana' : 'neste mês'}.` : '')),
     h('div', { class: 'grade-areas' }, cartoes),
   ];

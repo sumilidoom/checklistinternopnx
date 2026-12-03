@@ -9,7 +9,7 @@ export const estado = {
   perfil: null,
   setores: [],
   areas: [],        // Pão, Salgado... (inspeção da Qualidade)
-  aspectos: [],     // Limpeza, Organização, Manutenção, Produção
+  aspectos: [],     // módulos: Higienização, BPF e pessoas, Pragas, Recebimento/estoque, Cadeia fria
   checklists: [],   // cada um com .perguntas (só ativas, em ordem)
   online: navigator.onLine,
   baseEm: 0,

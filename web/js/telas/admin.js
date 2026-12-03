@@ -226,7 +226,7 @@ function formPergunta(c, p, depois) {
     listaAreas.classList.toggle('oculto', todasAreas.checked);
     todasAreas.addEventListener('change', () => listaAreas.classList.toggle('oculto', todasAreas.checked));
     const blocoInsp = insp ? h('div', null,
-      campo('Aspecto', aspSel, 'Limpeza, Organização, Manutenção ou Produção: define a nota e quem resolve por padrão.'),
+      campo('Módulo', aspSel, 'Define o grupo da pergunta, a nota do módulo e quem resolve por padrão.'),
       h('label', { class: 'check' }, todasAreas, 'Vale para todas as áreas'),
       listaAreas) : null;
     const camposOpcoes = h('div', null, campo('Opções de resposta', opcoesTxt, 'Pelo menos duas. Quem responde escolhe entre elas.'));
@@ -357,24 +357,26 @@ async function abaAreas(corpo) {
       } }, a ? 'Salvar' : 'Adicionar'));
   };
   const linhaAspecto = (a) => {
-    const nome = h('input', { type: 'text', value: a?.nome || '', placeholder: 'Ex.: Limpeza' });
+    const nome = h('input', { type: 'text', value: a?.nome || '', placeholder: 'Ex.: Higienização' });
+    const quando = h('input', { type: 'text', value: a?.quando_onde || '', placeholder: 'Ex.: Antes de liberar cada área e rondas.' });
     const ordem = h('input', { type: 'number', value: a?.ordem ?? ((aspectos.at(-1)?.ordem || 0) + 1) });
     const setor = h('select', null, h('option', { value: '' }, 'Sem setor padrão'),
       estado.setores.filter((s) => s.ativo).map((s) => h('option', { value: s.id, selected: a?.setor_responsavel_id === s.id }, s.nome)));
     const ativo = h('input', { type: 'checkbox', checked: a ? a.ativo : true });
     return h('div', { class: 'admin-perg' },
       h('div', { class: 'txt' }, h('div', { class: 'linha-campos' }, campo('Nome', nome), campo('Ordem', ordem)),
+        campo('Quando / onde verificar', quando, 'Aparece para quem inspeciona, junto das perguntas do módulo.'),
         campo('Quem resolve por padrão', setor, 'A não conformidade deste aspecto vira pendência para este setor (a Qualidade pode escolher outro na hora).'),
         h('label', { class: 'check' }, ativo, 'Ativo')),
       h('button', { class: 'btn sec peq', onclick: () => {
         if (!nome.value.trim()) return toast('Dê um nome ao aspecto.');
-        salvar('ck_aspectos', a?.id, { nome: nome.value.trim(), ordem: Number(ordem.value) || 0, ativo: ativo.checked, setor_responsavel_id: setor.value || null });
+        salvar('ck_aspectos', a?.id, { nome: nome.value.trim(), ordem: Number(ordem.value) || 0, ativo: ativo.checked, setor_responsavel_id: setor.value || null, quando_onde: quando.value.trim() || null });
       } }, a ? 'Salvar' : 'Adicionar'));
   };
   limpar(corpo,
-    h('p', { class: 'suave' }, 'A Qualidade inspeciona cada ÁREA e avalia os ASPECTOS de cada uma. Aqui você cadastra as áreas, os aspectos e quem resolve cada aspecto. As perguntas ficam em "Checklists, inspeções e questionários" > Perguntas da inspeção.'),
+    h('p', { class: 'suave' }, 'A Qualidade inspeciona cada ÁREA e avalia os MÓDULOS (aspectos) de cada uma, como Higienização, BPF e pessoas, Pragas, Recebimento/estoque e Cadeia fria. Aqui você cadastra as áreas, os módulos, quando verificar e quem resolve cada um. As perguntas ficam em "Checklists, inspeções e questionários" > Perguntas da inspeção.'),
     h('div', { class: 'bloco' }, h('h2', null, 'Áreas'), areas.map(linhaArea), h('h3', { style: { marginTop: '1rem' } }, 'Nova área'), linhaArea(null)),
-    h('div', { class: 'bloco' }, h('h2', null, 'Aspectos'), aspectos.map(linhaAspecto), h('h3', { style: { marginTop: '1rem' } }, 'Novo aspecto'), linhaAspecto(null)));
+    h('div', { class: 'bloco' }, h('h2', null, 'Módulos de inspeção (aspectos)'), aspectos.map(linhaAspecto), h('h3', { style: { marginTop: '1rem' } }, 'Novo módulo'), linhaAspecto(null)));
 }
 
 // ================================================================== SETORES
