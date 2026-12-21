@@ -5,7 +5,7 @@ import { ic } from '../icones.js';
 import { ativarPush, pushAtivo, atualizarNaoLidos } from '../app.js';
 import { linkSeguro } from '../validar.js';
 
-const ICONE = { temperatura: 'termometro', critico: 'alerta', pendencia_aberta: 'pendencia', pendencia_vencida: 'relogio', pendencia_resolvida: 'ok', pendencia_reaberta: 'voltar', atraso: 'relogio', comentario: 'aviso', lembrete: 'relogio', resumo_atrasos: 'relatorio', cr_atraso: 'cronograma', cr_dia: 'cronograma' };
+const ICONE = { temperatura: 'termometro', critico: 'alerta', pendencia_aberta: 'pendencia', pendencia_vencida: 'relogio', pendencia_resolvida: 'ok', pendencia_reaberta: 'voltar', atraso: 'relogio', comentario: 'aviso', lembrete: 'relogio', resumo_atrasos: 'relatorio', resumo_vencidas: 'relatorio', cr_atraso: 'cronograma', cr_dia: 'cronograma' };
 
 export async function render(main) {
   const pushBox = h('div', { class: 'bloco' });

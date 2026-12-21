@@ -540,9 +540,10 @@ async function abaAjustes(corpo) {
             // valor vazio ou zero aqui derrubava todos os envios: só salva inteiro dentro dos limites
             const ok = inteiroValido(v.value, lim);
             if (ok.erro) { v.focus(); return toast(ok.erro, 4000); }
-            ev.currentTarget.disabled = true;
+            const btn = ev.currentTarget; // currentTarget vira null depois do await
+            btn.disabled = true;
             const { error: e } = await sb.from('ck_config').update({ valor: String(ok.valor) }).eq('chave', c.chave);
-            ev.currentTarget.disabled = false;
+            btn.disabled = false;
             if (e) return toast(msgErro(e));
             v.value = ok.valor;
             toast('Salvo.');

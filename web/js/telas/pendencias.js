@@ -98,7 +98,9 @@ function novaPendencia(main) {
     const critico = h('input', { type: 'checkbox' });
     const padrao = isoParaLocal(new Date(Date.now() + 72 * 3600_000).toISOString());
     const prazo = h('input', { type: 'datetime-local', value: padrao });
-    critico.addEventListener('change', () => { prazo.value = isoParaLocal(new Date(Date.now() + (critico.checked ? 24 : 72) * 3600_000).toISOString()); });
+    let prazoMexido = false; // sem mexer, vale o prazo dos Ajustes (crítico/normal), calculado no servidor
+    prazo.addEventListener('input', () => { prazoMexido = true; });
+    critico.addEventListener('change', () => { if (!prazoMexido) prazo.value = isoParaLocal(new Date(Date.now() + (critico.checked ? 24 : 72) * 3600_000).toISOString()); });
     const prev = h('div', { class: 'fotos-mini' });
     const msg = h('div');
     const salvarBtn = h('button', { class: 'btn' }, 'Abrir pendência');
@@ -107,7 +109,7 @@ function novaPendencia(main) {
       if (!setor.value) return erro('Escolha quem precisa resolver.');
       if (titulo.value.trim().length < 4) return erro('Escreva um título curto para a pendência.');
       if (!desc.value.trim() && !blob) return erro('Conte o que aconteceu ou tire uma foto.');
-      const pz = prazoLocalParaISO(prazo.value);
+      const pz = prazoMexido ? prazoLocalParaISO(prazo.value) : { iso: null };
       if (pz.erro) return erro(pz.erro);
       const id = uuid();
       const pasta = `${ehGerencia() ? setor.value : meuSetor}/pend-${id}`;
@@ -117,7 +119,7 @@ function novaPendencia(main) {
         arquivos: blob ? [{ chave: 'foto_antes', blob }] : [],
         payload: {
           id, setor_responsavel: setor.value, titulo: titulo.value.trim(), descricao: desc.value.trim() || null,
-          prazo: pz.iso, critico: critico.checked, foto_antes_chave: blob ? 'foto_antes' : null, audio_chave: null,
+          prazo: pz.iso, criado_em: new Date().toISOString(), critico: critico.checked, foto_antes_chave: blob ? 'foto_antes' : null, audio_chave: null,
         },
       });
       fechar();

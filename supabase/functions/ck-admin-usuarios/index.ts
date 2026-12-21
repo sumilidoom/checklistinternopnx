@@ -52,6 +52,7 @@ Deno.serve(async (req) => {
     const login = (email ? String(email).trim() : `${String(usuario).trim()}@${DOMINIO}`).toLowerCase();
     const { data, error } = await admin.auth.admin.createUser({
       email: login, password: String(senha), email_confirm: true, user_metadata: { nome },
+      app_metadata: { ck_checklist: true }, // marca de usuário criado pelo checklist (só o servidor grava)
     });
     if (error) return resposta({ erro: error.message.includes("already") ? "Esse usuário já existe." : error.message }, 400);
     const { error: e2 } = await admin.from("ck_perfis").insert({
@@ -74,6 +75,11 @@ Deno.serve(async (req) => {
     const { data: perfil, error: ePerfil } = await admin.from("ck_perfis").select("id").eq("id", corpo.id).maybeSingle();
     if (ePerfil) return resposta({ erro: ePerfil.message }, 400);
     if (!perfil) return resposta({ erro: "Usuário não é do checklist." }, 404);
+    // e precisa ter sido criado pelo checklist: login interno ou marca gravada na criação
+    const { data: alvo, error: eAlvo } = await admin.auth.admin.getUserById(corpo.id);
+    if (eAlvo || !alvo?.user) return resposta({ erro: "Usuário não encontrado." }, 404);
+    const doChecklist = (alvo.user.email ?? "").toLowerCase().endsWith(`@${DOMINIO}`) || alvo.user.app_metadata?.ck_checklist === true;
+    if (!doChecklist) return resposta({ erro: "Este usuário é de outro sistema: a senha dele não é trocada por aqui." }, 403);
     const { error } = await admin.auth.admin.updateUserById(corpo.id, { password: String(corpo.senha) });
     if (error) return resposta({ erro: error.message }, 400);
     return resposta({ ok: true });

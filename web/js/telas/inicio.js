@@ -257,8 +257,9 @@ function conviteAvisos() {
         'Assim você recebe lembrete antes do checklist vencer, pendências novas e temperatura fora do padrão, mesmo com o app fechado. No iPhone, instale o app na Tela de Início primeiro.'),
       h('div', { class: 'acoes', style: { marginTop: 0 } },
         h('button', { class: 'btn', onclick: async (ev) => {
-          ev.currentTarget.disabled = true;
-          try { await ativarPush(); toast('Avisos ativados.'); limpar(caixa); } catch (e) { ev.currentTarget.disabled = false; toast(msgErro(e), 6000); }
+          const btn = ev.currentTarget; // currentTarget vira null depois do await
+          btn.disabled = true;
+          try { await ativarPush(); toast('Avisos ativados.'); limpar(caixa); } catch (e) { btn.disabled = false; toast(msgErro(e), 6000); }
         } }, ic('aviso', 18), 'Ativar avisos'),
         h('button', { class: 'btn sec', onclick: async () => { await kv.set('convite_avisos_dispensado', Date.now()); limpar(caixa); } }, 'Agora não'))));
   })().catch(() => {});

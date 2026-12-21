@@ -60,6 +60,10 @@ test('erro de rede inclui tempo-limite', () => {
   assert.equal(ehErroDeRede({ message: 'Failed to fetch' }), true);
   assert.equal(ehErroDeRede({ message: 'Esta data já foi registrada' }), false);
   assert.equal(ehErroDeRede({ message: 'qualquer' }, false), true);
+  // erro de regra que só contém os dígitos não é erro de rede
+  assert.equal(ehErroDeRede({ message: 'Checklist 503 já enviado hoje' }), false);
+  assert.equal(ehErroDeRede({ message: 'x', status: 503 }), true);
+  assert.equal(ehErroDeRede({ message: 'Bad Gateway' }), true);
 });
 
 test('semanal não feito continua devendo depois do dia marcado', () => {

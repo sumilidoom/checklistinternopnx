@@ -54,7 +54,9 @@ export function novoPinValido(pin, repetido) {
 // erro de rede (inclui o tempo-limite do fetch)
 export function ehErroDeRede(e, online = true) {
   const m = (e && (e.name === 'TimeoutError' || e.name === 'AbortError' ? 'timeout' : (e.message || String(e)))) || '';
-  return !online || /fetch|network|Load failed|timeout|timed out|aborted|ECONN|502|503|504/i.test(m);
+  const status = Number(e?.status ?? e?.statusCode);
+  if ([502, 503, 504].includes(status)) return true;
+  return !online || /failed to fetch|fetcherror|networkerror|network request failed|load failed|timeout|timed out|aborted|ECONN|bad gateway|service unavailable|gateway time-?out/i.test(m);
 }
 
 // checklist semanal/mensal ainda não feito no período cujo dia marcado já passou: continua "Atrasado"

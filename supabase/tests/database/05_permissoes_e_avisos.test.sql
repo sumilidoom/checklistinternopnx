@@ -89,8 +89,9 @@ update ck_pendencias set prazo = now() - interval '1 hour' where id = '50000000-
 select ck_verificar_vencidas();
 select is((select count(*)::int from ck_alertas
             where chave = 'venc:50000000-0000-0000-0000-000000000001:' || ck_hoje()
-              and usuario_id = '00000000-0000-0000-0000-0000000000e3'), 1,
-  'pendência vencida gera o aviso do dia para a gerência');
+              and usuario_id = '00000000-0000-0000-0000-0000000000e2'), 
+  case when (now() at time zone 'America/Fortaleza')::time between time '07:00' and time '18:00' then 1 else 0 end,
+  'pendência vencida gera o aviso do dia para o setor responsável (só em horário comercial)');
 
 -- ---------------------------------------------------------------- uso
 select pg_temp.eu('00000000-0000-0000-0000-0000000000e3');

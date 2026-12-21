@@ -102,7 +102,10 @@ begin
                       now() + make_interval(hours => case when v_crit
                         then ck_config_num('prazo_critico_horas', 24)::int
                         else ck_config_num('prazo_normal_horas', 72)::int end));
-  if v_prazo < now() - interval '5 minutes' then raise exception 'O prazo já passou.'; end if;
+  -- aberta sem internet e sincronizada depois: vale a hora em que foi aberta no aparelho
+  if v_prazo < least(now(), coalesce(nullif(p->>'criado_em', '')::timestamptz, now())) - interval '5 minutes' then
+    raise exception 'O prazo já passou.';
+  end if;
   -- arquivos só da pasta de quem abriu (mesma regra do storage)
   v_pasta := coalesce(v_orig::text, 'null') || '/';
   if not ck_eh_gerencia() and (
@@ -124,13 +127,42 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------- avisos
+-- Um aviso por dia para a gerência com a lista do momento. Se a lista CRESCE, o aviso volta a
+-- ser "novo" (push de novo); se diminui, só atualiza o texto; se zera, some (se ainda não lido).
+create or replace function ck__resumo_gerencia(p_tipo text, p_chave text, p_singular text, p_plural text,
+                                               p_itens text[], p_link text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_n int := coalesce(array_length(p_itens, 1), 0);
+begin
+  if v_n = 0 then
+    delete from ck_alertas where chave = p_chave and lido_em is null;
+    return;
+  end if;
+  insert into ck_alertas (usuario_id, tipo, titulo, corpo, link, chave)
+  select u, p_tipo, v_n || ' ' || case when v_n = 1 then p_singular else p_plural end,
+         array_to_string(p_itens, ' · '), p_link, p_chave
+    from ck_destinatarios(null, true) as u
+  on conflict (usuario_id, chave) do update
+     set titulo = excluded.titulo, corpo = excluded.corpo,
+         lido_em        = case when ck__resumo_qtd(excluded.titulo) > ck__resumo_qtd(ck_alertas.titulo) then null else ck_alertas.lido_em end,
+         enviado_em     = case when ck__resumo_qtd(excluded.titulo) > ck__resumo_qtd(ck_alertas.titulo) then null else ck_alertas.enviado_em end,
+         push_status    = case when ck__resumo_qtd(excluded.titulo) > ck__resumo_qtd(ck_alertas.titulo) then null else ck_alertas.push_status end,
+         push_tentativas = case when ck__resumo_qtd(excluded.titulo) > ck__resumo_qtd(ck_alertas.titulo) then 0 else ck_alertas.push_tentativas end,
+         criado_em      = case when ck__resumo_qtd(excluded.titulo) > ck__resumo_qtd(ck_alertas.titulo) then now() else ck_alertas.criado_em end
+   where ck_alertas.corpo is distinct from excluded.corpo;
+end $$;
+create or replace function ck__resumo_qtd(p_titulo text) returns int
+language sql immutable set search_path = public as $$
+  select coalesce(nullif(substring(p_titulo from '^(\d+)'), '')::int, 0);
+$$;
+
 create or replace function ck_verificar_atrasos() returns integer
 language plpgsql security definer set search_path = public as $$
 declare
   v_agora timestamp := now() at time zone 'America/Fortaleza';
   v_hoje  date := v_agora::date;
-  v_ger   numeric := ck_config_num('atraso_gerencia_horas', 2);
-  v_lemb  numeric := ck_config_num('lembrete_antes_min', 60);
+  v_ger   interval := make_interval(hours => ck_config_num('atraso_gerencia_horas', 2)::int);
+  v_lemb  interval := make_interval(mins => ck_config_num('lembrete_antes_min', 60)::int);
   c       record;
   v_n     int := 0;
   v_resumo text[] := '{}';
@@ -141,9 +173,10 @@ begin
       from ck_checklists ck join ck_setores s on s.id = ck.setor_id
      where ck.ativo and s.ativo and ck.tipo = 'checklist'
        and extract(dow from v_hoje)::smallint = any(ck.dias_semana)
-       and v_agora::time >= ck.janela_inicio
-       and v_agora::time <= ck.janela_fim
-       and v_agora::time >= ck.janela_fim - make_interval(mins => v_lemb::int)
+       and v_agora >= v_hoje + ck.janela_inicio
+       and v_agora <= v_hoje + ck.janela_fim
+       -- conta em timestamp: '07:00' - 8 h não pode "dar a volta" para 23:00
+       and v_agora >= v_hoje + ck.janela_fim - v_lemb
        and not exists (
              select 1 from ck_execucoes e
               where e.checklist_id = ck.id
@@ -176,7 +209,7 @@ begin
     perform ck_alertar(array(select ck_destinatarios(array[c.setor_id], false)),
       'atraso', 'Checklist não enviado', c.setor_nome || ': ' || c.nome || ' (até ' || to_char(c.janela_fim, 'HH24:MI') || ')',
       '#/inicio', 'atraso:' || c.id || ':' || v_hoje);
-    if v_agora::time > c.janela_fim + make_interval(hours => v_ger::int) then
+    if v_agora > v_hoje + c.janela_fim + v_ger then
       v_resumo := v_resumo || (c.setor_nome || ': ' || c.nome);
     end if;
     v_n := v_n + 1;
@@ -203,41 +236,41 @@ begin
     perform ck_alertar(array(select ck_destinatarios(array[c.setor_id], false)),
       'atraso', 'Inspeção não feita', c.area_nome || ': ' || c.nome || ' (até ' || to_char(c.janela_fim, 'HH24:MI') || ')',
       '#/inicio', 'atraso_insp:' || c.id || ':' || c.area_id || ':' || v_hoje);
-    if v_agora::time > c.janela_fim + make_interval(hours => v_ger::int) then
+    if v_agora > v_hoje + c.janela_fim + v_ger then
       v_resumo := v_resumo || ('Inspeção ' || c.area_nome);
     end if;
     v_n := v_n + 1;
   end loop;
 
   -- um único aviso por dia para a gerência, atualizado quando a lista muda
-  if array_length(v_resumo, 1) > 0 then
-    insert into ck_alertas (usuario_id, tipo, titulo, corpo, link, chave)
-    select u, 'resumo_atrasos',
-           array_length(v_resumo, 1) || case when array_length(v_resumo, 1) = 1 then ' checklist atrasado hoje' else ' checklists atrasados hoje' end,
-           array_to_string(v_resumo, ' · '), '#/painel', 'resumo_ger:' || v_hoje
-      from ck_destinatarios(null, true) as u
-    on conflict (usuario_id, chave) do update
-       set titulo = excluded.titulo, corpo = excluded.corpo, lido_em = null
-     where ck_alertas.corpo is distinct from excluded.corpo;
-  end if;
+  perform ck__resumo_gerencia('resumo_atrasos', 'resumo_ger:' || v_hoje,
+    'checklist atrasado hoje', 'checklists atrasados hoje', v_resumo, '#/painel');
   return v_n;
 end $$;
 
--- pendência vencida: lembra uma vez por dia enquanto continuar vencida
+-- pendência vencida: o setor é lembrado uma vez por dia (das 7h às 18h de Fortaleza, nunca de
+-- madrugada); a gerência recebe um resumo único do dia em vez de um aviso por pendência.
 create or replace function ck_verificar_vencidas() returns integer
 language plpgsql security definer set search_path = public as $$
 declare p record; v_n int := 0;
-  v_hoje date := (now() at time zone 'America/Fortaleza')::date;
+  v_agora timestamp := now() at time zone 'America/Fortaleza';
+  v_hoje date := v_agora::date;
+  v_lista text[] := '{}';
 begin
+  if v_agora::time < time '07:00' or v_agora::time > time '18:00' then return 0; end if;
   for p in
     select pe.*, s.nome as setor_nome from ck_pendencias pe join ck_setores s on s.id = pe.setor_responsavel
      where pe.status in ('aberta', 'em_andamento', 'reaberta') and pe.prazo < now()
+     order by pe.critico desc, pe.prazo
   loop
-    perform ck_alertar(array(select ck_destinatarios(array[p.setor_responsavel], true)),
+    perform ck_alertar(array(select ck_destinatarios(array[p.setor_responsavel], false)),
       'pendencia_vencida', 'Pendência vencida', p.setor_nome || ': ' || p.titulo,
       '#/pendencias/' || p.id, 'venc:' || p.id || ':' || v_hoje);
+    v_lista := v_lista || (p.setor_nome || ': ' || p.titulo);
     v_n := v_n + 1;
   end loop;
+  perform ck__resumo_gerencia('resumo_vencidas', 'resumo_venc:' || v_hoje,
+    'pendência vencida', 'pendências vencidas', v_lista, '#/pendencias');
   return v_n;
 end $$;
 
@@ -287,15 +320,29 @@ create policy ck_storage_ler on storage.objects for select to authenticated
                  where storage.objects.name in (p.foto_antes_url, p.foto_depois_url, p.audio_url)
                    and (select ck_pode_ver_pendencia(p.id)))
      -- fotos e áudios de uma execução que o usuário pode ver (ex.: setor responsável pela pendência)
+     -- (só arquivos da pasta do setor que fez a execução: um caminho de outra pasta citado numa
+     --  resposta não abre o arquivo de outro setor)
      or exists (select 1 from ck_respostas r join ck_fotos f on f.resposta_id = r.id
-                 where f.url = storage.objects.name and (select ck_pode_ver_execucao(r.execucao_id)))
-     or exists (select 1 from ck_respostas r
-                 where r.audio_url = storage.objects.name and (select ck_pode_ver_execucao(r.execucao_id)))));
+                  join ck_execucoes e on e.id = r.execucao_id
+                 where f.url = storage.objects.name
+                   and (storage.foldername(storage.objects.name))[1] = e.setor_id::text
+                   and (select ck_pode_ver_execucao(r.execucao_id)))
+     or exists (select 1 from ck_respostas r join ck_execucoes e on e.id = r.execucao_id
+                 where r.audio_url = storage.objects.name
+                   and (storage.foldername(storage.objects.name))[1] = e.setor_id::text
+                   and (select ck_pode_ver_execucao(r.execucao_id)))));
+
+-- ---------------------------------------------------------------- perfis
+-- Antes a gerência podia inserir um perfil com o id de um usuário de OUTRO sistema e depois
+-- redefinir a senha dele pela ck-admin-usuarios. Agora perfil novo só nasce pela Edge Function.
+revoke insert, update on ck_perfis from authenticated;
+grant update (nome, usuario, perfil, setor_id, ativo) on ck_perfis to authenticated;
 
 -- ---------------------------------------------------------------- permissões das funções novas
 revoke execute on function ck_push_inscrever(text, text, text), ck_push_cancelar(text), ck_push_meu(text),
   ck_usuarios_acesso(), ck_pendencia_criar(jsonb), ck_verificar_atrasos(), ck_verificar_vencidas(),
-  ck_limpar_alertas(), ck_tg_versao_pergunta() from public, anon, authenticated;
+  ck_limpar_alertas(), ck_tg_versao_pergunta(), ck__resumo_gerencia(text, text, text, text, text[], text),
+  ck__resumo_qtd(text) from public, anon, authenticated;
 grant execute on function ck_push_inscrever(text, text, text), ck_push_cancelar(text), ck_push_meu(text),
   ck_usuarios_acesso(), ck_pendencia_criar(jsonb) to authenticated;
 

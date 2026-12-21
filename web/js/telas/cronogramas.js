@@ -1,7 +1,7 @@
 // CRONOGRAMAS: limpeza programada + manutenção preventiva
 // Tudo editável pela tela (equipamentos, tarefas, frequências). As regras ficam no banco (ck_cr_*).
 import { sb, msgErro, urlsAssinadas, urlAssinada, enviarArquivo } from '../supa.js';
-import { estado, ehGerencia, setorNome, comMemoria } from '../estado.js';
+import { estado, ehGerencia, setorNome, comMemoria, guardarMemoria } from '../estado.js';
 import { tirarFoto, urlBlob } from '../media.js';
 import { itensFila } from '../sync.js';
 import { ic } from '../icones.js';
@@ -159,7 +159,7 @@ async function agenda(corpo) {
   }
   const buscar = async () => {
     let q = sb.from('ck_ocorrencias')
-      .select('id, data_original, data_prevista, status, verificacao, reprogramacoes, tarefa:ck_tarefas!inner(id, codigo, titulo, tipo, setor_executor_id, equipamento_id, para_maquina, terceirizada, exige_verificacao, tempo_estimado_min, status, equipamento:ck_equipamentos!inner(id, nome, status))')
+      .select('id, data_original, data_prevista, status, verificacao, reprogramacoes, tarefa:ck_tarefas!inner(id, codigo, titulo, tipo, setor_executor_id, equipamento_id, para_maquina, terceirizada, exige_verificacao, tempo_estimado_min, status, passos, produtos_epi, foto_referencia_url, equipamento:ck_equipamentos!inner(id, nome, status))')
       .neq('tarefa.status', 'arquivada').order('data_prevista').limit(1500);
     if (v === 'hoje') q = q.or(`data_prevista.eq.${hoje},status.eq.atrasada`);
     else if (v === 'atrasadas') q = q.eq('status', 'atrasada');
@@ -185,6 +185,8 @@ function itemOcorrencia(o) {
   const aberta = ['prevista', 'atrasada'].includes(o.status);
   // sem internet o detalhe não abre: vai direto para o registro (se ainda puder registrar)
   const href = fila ? null : navigator.onLine ? `#/cronogramas/ocorrencia/${o.id}` : aberta && podeExecutar(t) ? `#/executar/${o.id}` : null;
+  // a agenda já tem tudo que o registro precisa: guarda para abrir sem internet
+  if (href && href.startsWith('#/executar/')) guardarMemoria(`cr_oc:${o.id}`, o);
   return h(href ? 'a' : 'div', { class: `item-ck ${fila ? (fila.erro ? 'atrasado' : 'fila') : (STATUS_OC[o.status] || [])[2] || ''}`, href },
     h('div', { class: 'corpo' },
       h('div', { class: 'nome' }, t.titulo),

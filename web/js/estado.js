@@ -99,6 +99,13 @@ export async function comMemoria(chaveBase, buscar, desenhar) {
   }
 }
 // quando os dados guardados desta tela foram buscados (para o aviso "sem internet")
+// guarda um dado já carregado (ex.: da agenda) para a tela seguinte abrir sem internet; não sobrescreve
+export function guardarMemoria(chaveBase, valor) {
+  const chave = (estado.sessao?.user?.id || '') + ':' + chaveBase;
+  if (memoria.has(chave)) return;
+  memoria.set(chave, valor);
+  kv.get('m:' + chave).then((v) => { if (v === undefined || v === null) kv.set('m:' + chave, valor); }).catch(() => {});
+}
 export async function memoriaEm(chaveBase) {
   const chave = (estado.sessao?.user?.id || '') + ':' + chaveBase;
   return tempos.get(chave) ?? await kv.get('mt:' + chave) ?? null;

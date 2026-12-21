@@ -248,7 +248,7 @@ async function exportarPDF() {
   y = tabela('Problemas encontrados', probs, ['Dia', 'Setor', 'Pergunta', 'Crítico', 'Valor', 'O que aconteceu', 'Resolvido na hora'], y);
   if (y > 170) { doc.addPage(); y = 16; }
   y = tabela('Pendências', L.pendencias, ['Aberta em', 'Setor que abriu', 'Setor responsável', 'Pendência', 'Prazo', 'Status', 'Vencida', 'O que foi feito'], y);
-  if (dados.filtro.fotos) await fotosNoPDF(doc, y);
+  if (f.fotos) await fotosNoPDF(doc, y);
 
   const n = doc.getNumberOfPages();
   for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Página ${i} de ${n}`, 285, 205, { align: 'right' }); }

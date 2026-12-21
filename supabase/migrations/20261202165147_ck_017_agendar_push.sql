@@ -1,5 +1,10 @@
--- ck_017_agendar_push — texto exatamente como foi aplicado em produção (supabase_migrations.schema_migrations).
--- Os comentários explicativos estão na versão anterior do repo (git log).
+-- ck_017_agendar_push — agendamento do envio de push (antiga 005_agendamentos.sql).
+-- As duas linhas "create extension" vieram da antiga 005: em produção as extensões já existiam,
+-- e num banco novo (supabase start / CI) elas precisam ser criadas antes do cron.schedule.
+-- Fora isso, o texto é exatamente o aplicado em produção.
+-- Em outro projeto, troque a URL abaixo pela do projeto.
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
 
 select cron.unschedule('ck-push') where exists (select 1 from cron.job where jobname = 'ck-push');
 select cron.schedule('ck-push', '* * * * *', $$
