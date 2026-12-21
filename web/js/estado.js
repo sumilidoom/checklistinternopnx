@@ -74,22 +74,32 @@ function buscarBase(uid) {
   return buscando;
 }
 
-// Memória das telas: mostra na hora o último resultado e atualiza por trás
+// Memória das telas: mostra na hora o último resultado e atualiza por trás.
+// desenhar(dados, daMemoria, em) — em: quando os dados guardados foram buscados (ms)
 const memoria = new Map();
+const tempos = new Map();
 export async function comMemoria(chaveBase, buscar, desenhar) {
   const chave = (estado.sessao?.user?.id || '') + ':' + chaveBase;
   const antes = memoria.get(chave) ?? await kv.get('m:' + chave);
-  if (antes !== undefined && antes !== null) desenhar(antes, true);
+  const emAntes = tempos.get(chave) ?? await kv.get('mt:' + chave);
+  if (antes !== undefined && antes !== null) desenhar(antes, true, emAntes || null);
   if (!navigator.onLine) return antes;
   try {
     const novo = await buscar();
     const mudou = JSON.stringify(novo) !== JSON.stringify(antes);
-    memoria.set(chave, novo);
+    const agora = Date.now();
+    memoria.set(chave, novo); tempos.set(chave, agora);
     kv.set('m:' + chave, novo).catch(() => {});
-    if (mudou || antes === undefined || antes === null) desenhar(novo, false);
+    kv.set('mt:' + chave, agora).catch(() => {});
+    if (mudou || antes === undefined || antes === null) desenhar(novo, false, agora);
     return novo;
   } catch (e) {
     if (antes === undefined || antes === null) throw e;
     return antes;
   }
+}
+// quando os dados guardados desta tela foram buscados (para o aviso "sem internet")
+export async function memoriaEm(chaveBase) {
+  const chave = (estado.sessao?.user?.id || '') + ':' + chaveBase;
+  return tempos.get(chave) ?? await kv.get('mt:' + chave) ?? null;
 }

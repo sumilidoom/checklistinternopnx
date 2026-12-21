@@ -1,22 +1,11 @@
--- =====================================================================
--- 012 - Trilha de pendências, reatribuição, prazo com motivo e avisos de comentário
---
---  * ck_pendencia_eventos: linha do tempo de cada pendência (aberta, em andamento,
---    resolvida, confirmada, reaberta, prazo alterado, reatribuída). Alimentada por
---    um gatilho em ck_pendencias, então vale para qualquer forma de mudar a pendência.
---  * ck_pendencia_alterar_prazo agora exige o motivo (fica registrado como comentário).
---  * ck_pendencia_reatribuir: passa a pendência para outro setor.
---  * Comentários (em checklist ou pendência) geram aviso para os envolvidos.
--- =====================================================================
+-- ck_012_pendencias_comentarios — texto exatamente como foi aplicado em produção (supabase_migrations.schema_migrations).
+-- Os comentários explicativos estão na versão anterior do repo (git log).
 
--- ---------------------------------------------------------------------
--- Trilha de eventos
--- ---------------------------------------------------------------------
 create table if not exists ck_pendencia_eventos (
   id           uuid primary key default gen_random_uuid(),
   pendencia_id uuid not null references ck_pendencias(id) on delete cascade,
   usuario_id   uuid references ck_perfis(id) on delete set null,
-  tipo         text not null,   -- aberta | em_andamento | resolvida | confirmada | reaberta | prazo_alterado | reatribuida
+  tipo         text not null,
   detalhe      text,
   criado_em    timestamptz not null default now()
 );
@@ -27,7 +16,6 @@ alter table ck_pendencia_eventos enable row level security;
 drop policy if exists ck_pend_eventos_ler on ck_pendencia_eventos;
 create policy ck_pend_eventos_ler on ck_pendencia_eventos for select to authenticated
   using ((select ck_pode_ver_pendencia(pendencia_id)));
--- sem política de escrita: só o gatilho (security definer) grava
 
 create or replace function ck_tg_pendencia_eventos() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -39,7 +27,6 @@ begin
     insert into ck_pendencia_eventos (pendencia_id, usuario_id, tipo, detalhe, criado_em)
     values (new.id, new.aberta_por, 'aberta',
             'Para: ' || (select nome from ck_setores where id = new.setor_responsavel), new.criado_em);
-    -- resolvida na hora: já nasce fechada
     if new.status in ('resolvida', 'confirmada') then
       insert into ck_pendencia_eventos (pendencia_id, usuario_id, tipo, detalhe, criado_em)
       values (new.id, coalesce(new.resolvida_por, new.aberta_por), 'resolvida', new.resolucao_texto,
@@ -77,7 +64,6 @@ create trigger ck_pendencias_eventos
   after insert or update on ck_pendencias
   for each row execute function ck_tg_pendencia_eventos();
 
--- pendências que já existiam: monta a linha do tempo com os dados que há
 insert into ck_pendencia_eventos (pendencia_id, usuario_id, tipo, detalhe, criado_em)
 select p.id, p.aberta_por, 'aberta', 'Para: ' || s.nome, p.criado_em
   from ck_pendencias p join ck_setores s on s.id = p.setor_responsavel
@@ -93,9 +79,6 @@ select p.id, p.confirmada_por, 'confirmada', p.confirmada_em
  where p.confirmada_em is not null
    and not exists (select 1 from ck_pendencia_eventos e where e.pendencia_id = p.id and e.tipo = 'confirmada');
 
--- ---------------------------------------------------------------------
--- Alterar prazo (gerência) - agora com motivo
--- ---------------------------------------------------------------------
 drop function if exists ck_pendencia_alterar_prazo(uuid, timestamptz);
 create or replace function ck_pendencia_alterar_prazo(p_id uuid, p_prazo timestamptz, p_motivo text) returns void
 language plpgsql security definer set search_path = public as $$
@@ -119,9 +102,6 @@ begin
                             || ': ' || trim(p_motivo));
 end $$;
 
--- ---------------------------------------------------------------------
--- Reatribuir para outro setor (gerência ou setor responsável atual)
--- ---------------------------------------------------------------------
 create or replace function ck_pendencia_reatribuir(p_id uuid, p_setor uuid, p_motivo text) returns void
 language plpgsql security definer set search_path = public as $$
 declare
@@ -157,12 +137,6 @@ end $$;
 grant execute on function ck_pendencia_alterar_prazo(uuid, timestamptz, text),
   ck_pendencia_reatribuir(uuid, uuid, text) to authenticated;
 
--- ---------------------------------------------------------------------
--- Aviso de comentário
--- Pendência: quem abriu + gestor do setor responsável. Checklist: gestor do setor e quem enviou
--- (e a gerência, quando o comentário não é dela). O autor nunca é avisado do próprio comentário.
--- Comentários automáticos do sistema (reabrir, prazo, reatribuir) já têm aviso próprio.
--- ---------------------------------------------------------------------
 create or replace function ck_tg_comentario_aviso() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
@@ -194,7 +168,7 @@ begin
     v_titulo := 'Novo comentário no checklist';
     v_contexto := (select nome from ck_checklists where id = v_e.checklist_id);
   else
-    return new; -- comentário de execução do cronograma: sem aviso
+    return new;
   end if;
 
   v_dest := array(select distinct u from unnest(v_dest) u where u is not null and u is distinct from new.usuario_id);

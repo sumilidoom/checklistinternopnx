@@ -1,7 +1,21 @@
 import { SUPABASE_URL, SUPABASE_ANON_KEY, BUCKET } from './config.js';
 
+// Tempo-limite em toda chamada: com o Wi-Fi da fábrica oscilando, uma conexão "pendurada"
+// travava a fila de envio por minutos. Envio de arquivo ganha mais tempo.
+export const PRAZO_MS = 60_000;
+export const PRAZO_ARQUIVO_MS = 120_000;
+function fetchComPrazo(entrada, opcoes = {}) {
+  const url = typeof entrada === 'string' ? entrada : entrada?.url || '';
+  const ms = /\/storage\/v1\/object/.test(url) ? PRAZO_ARQUIVO_MS : PRAZO_MS;
+  if (!window.AbortSignal?.timeout) return fetch(entrada, opcoes);
+  const prazo = AbortSignal.timeout(ms);
+  const sinal = opcoes.signal && AbortSignal.any ? AbortSignal.any([opcoes.signal, prazo]) : (opcoes.signal || prazo);
+  return fetch(entrada, { ...opcoes, signal: sinal });
+}
+
 export const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'ck-pannemix-auth' },
+  global: { fetch: fetchComPrazo },
 });
 
 // Gera links temporários para fotos/áudios do bucket privado (com cache na sessão)
@@ -39,6 +53,7 @@ export function msgErro(e) {
   if (!navigator.onLine) return 'Sem internet agora. Tente de novo quando voltar o sinal.';
   const m = e.message || String(e);
   if (/Invalid login credentials/i.test(m)) return 'Usuário ou senha errados.';
+  if (e.name === 'TimeoutError' || /timed out|signal timed out|aborted/i.test(m)) return 'O servidor demorou para responder. Confira a internet e tente de novo.';
   if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return 'Não foi possível falar com o servidor. Confira a internet.';
   if (/JWT|token/i.test(m)) return 'Sua sessão expirou. Saia e entre de novo.';
   return m;

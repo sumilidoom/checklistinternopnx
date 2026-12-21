@@ -3,17 +3,18 @@ import { sb, msgErro, enviarArquivo, urlAssinada } from '../supa.js';
 import { estado, carregarBase, setorNome, aspectoNome, areaNome } from '../estado.js';
 import { tirarFoto } from '../media.js';
 import { ic } from '../icones.js';
-import { h, limpar, toast, modal, confirmar, hhmm, uuid, NOMES_DIAS } from '../ui.js';
+import { h, limpar, toast, modal, confirmar, hhmm, uuid, NOMES_DIAS, dataHora } from '../ui.js';
+import { inteiroValido } from '../validar.js';
 
 const ABAS = [['checklists', 'Checklists, inspeções e questionários'], ['areas', 'Áreas e aspectos'], ['setores', 'Setores'], ['usuarios', 'Usuários'], ['ajustes', 'Ajustes']];
 let main, abertoChecklist = null;
 
 export async function render(el, [aba = 'checklists']) {
   main = el;
-  if (!navigator.onLine) return limpar(main, h('h1', null, 'Admin'), h('div', { class: 'vazio' }, 'O Admin precisa de internet.'));
+  if (!navigator.onLine) return limpar(main, h('h1', null, 'Cadastros'), h('div', { class: 'vazio' }, 'Os cadastros precisam de internet.'));
   const corpo = h('div', null, h('p', { class: 'suave' }, 'Carregando…'));
   limpar(main,
-    h('h1', null, 'Admin'),
+    h('h1', null, 'Cadastros'),
     h('div', { class: 'abas', role: 'tablist' }, ABAS.map(([id, nome]) => h('button', {
       role: 'tab', 'aria-selected': aba === id ? 'true' : 'false', onclick: () => { abertoChecklist = null; location.hash = `#/admin/${id}`; },
     }, nome))),
@@ -24,6 +25,13 @@ export async function render(el, [aba = 'checklists']) {
 const recarregar = async () => { await carregarBase({ forcar: true }).catch(() => {}); render(main, [location.hash.split('/')[2] || 'checklists']); };
 const campo = (rotulo, input, dica) => h('label', { class: 'campo' }, h('span', null, rotulo), input, dica ? h('small', { class: 'suave' }, dica) : null);
 const FREQ = { diario: 'Diário', semanal: 'Semanal', mensal: 'Mensal' };
+// limites dos números de Ajustes > Prazos e avisos (vazio ou zero derrubava os envios)
+const LIMITES_CFG = {
+  limite_envio_horas: { min: 1, max: 168 }, atraso_gerencia_horas: { min: 1, max: 72 },
+  prazo_critico_horas: { min: 1, max: 720 }, prazo_normal_horas: { min: 1, max: 2160 },
+  cr_horizonte_dias: { min: 30, max: 800 }, lembrete_antes_min: { min: 5, max: 600 },
+  alertas_retencao_dias: { min: 7, max: 730 },
+};
 const FREQ_INSP = { avulso: 'Sempre que a Qualidade inspecionar (sem exigir periodicidade)', diario: 'Uma inspeção por área por dia', semanal: 'Uma inspeção por área por semana', mensal: 'Uma inspeção por área por mês' };
 const TIPO = {
   ok_problema: 'Está OK / Tem problema', numero: 'Número com padrão', informativo: 'Número só para registro',
@@ -406,16 +414,30 @@ async function abaSetores(corpo) {
 
 // ================================================================== USUÁRIOS
 async function abaUsuarios(corpo) {
-  const { data: perfis, error } = await sb.from('ck_perfis').select('*').order('nome');
+  const [{ data: perfis, error }, acesso] = await Promise.all([
+    sb.from('ck_perfis').select('*').order('nome'),
+    sb.rpc('ck_usuarios_acesso'),
+  ]);
   if (error) throw error;
+  // último acesso e avisos no celular de cada usuário (só a gerência vê)
+  const info = Object.fromEntries((acesso.data || []).map((x) => [x.id, x]));
+  const semGestor = estado.setores.filter((s) => s.ativo && !perfis.some((p) => p.ativo && p.perfil === 'gestor' && p.setor_id === s.id));
   limpar(corpo,
+    semGestor.length ? h('div', { class: 'erro-msg' }, `Sem gestor cadastrado: ${semGestor.map((s) => s.nome).join(', ')}. Ninguém desses setores consegue preencher checklist.`) : null,
     h('div', { class: 'acoes', style: { marginTop: 0 } }, h('button', { class: 'btn', onclick: () => formUsuario() }, '+ Novo usuário')),
     h('div', { class: 'bloco tabela-wrap' }, h('table', null,
-      h('thead', null, h('tr', null, h('th', null, 'Nome'), h('th', null, 'Login'), h('th', null, 'Perfil'), h('th', null, 'Setor'), h('th', null, 'Situação'), h('th', null, ''))),
-      h('tbody', null, perfis.map((p) => h('tr', null,
-        h('td', null, p.nome), h('td', null, p.usuario || '—'), h('td', null, p.perfil === 'gerencia' ? 'Gerência' : 'Gestor'),
-        h('td', null, p.setor_id ? setorNome(p.setor_id) : '—'), h('td', null, p.ativo ? 'Ativo' : 'Desativado'),
-        h('td', null, h('button', { class: 'btn sec peq', onclick: () => formUsuario(p) }, 'Editar'))))))));
+      h('thead', null, h('tr', null, h('th', null, 'Nome'), h('th', null, 'Login'), h('th', null, 'Perfil'), h('th', null, 'Setor'), h('th', null, 'Situação'),
+        h('th', null, 'Último acesso'), h('th', null, 'Avisos no celular'), h('th', null, ''))),
+      h('tbody', null, perfis.map((p) => {
+        const x = info[p.id];
+        return h('tr', null,
+          h('td', null, p.nome), h('td', null, p.usuario || '—'), h('td', null, p.perfil === 'gerencia' ? 'Gerência' : 'Gestor'),
+          h('td', null, p.setor_id ? setorNome(p.setor_id) : '—'), h('td', null, p.ativo ? 'Ativo' : 'Desativado'),
+          h('td', null, acesso.error ? '—' : x?.ultimo_acesso ? dataHora(x.ultimo_acesso) : 'Nunca entrou'),
+          h('td', null, acesso.error ? '—' : x?.tem_push ? 'Ativados' : h('span', { style: { color: 'var(--problema)' } }, 'Sem avisos')),
+          h('td', null, h('button', { class: 'btn sec peq', onclick: () => formUsuario(p) }, 'Editar')));
+      })))),
+    acesso.error ? h('p', { class: 'suave pequeno' }, `Último acesso indisponível: ${msgErro(acesso.error)}`) : null);
 }
 
 function formUsuario(p = null) {
@@ -509,13 +531,20 @@ async function abaAjustes(corpo) {
     h('div', { class: 'bloco' },
       h('h2', null, 'Prazos e avisos'),
       data.filter((c) => !['cr_gestor_pode_editar', 'cr_motivos_reprogramacao', 'vapid_public_key'].includes(c.chave)).map((c) => {
-        const v = h('input', { type: 'number', min: 1, value: c.valor });
+        const lim = LIMITES_CFG[c.chave] || { min: 1, max: 100000 };
+        const v = h('input', { type: 'number', min: lim.min, max: lim.max, step: 1, inputmode: 'numeric', value: c.valor, required: true });
         return h('div', { class: 'admin-perg' },
-          h('div', { class: 'txt' }, c.descricao || c.chave),
+          h('div', { class: 'txt' }, c.descricao || c.chave, h('small', { class: 'suave', style: { display: 'block' } }, `Entre ${lim.min} e ${lim.max}.`)),
           h('div', { style: { width: '110px' } }, v),
-          h('button', { class: 'btn sec peq', onclick: async () => {
-            const { error: e } = await sb.from('ck_config').update({ valor: String(v.value) }).eq('chave', c.chave);
+          h('button', { class: 'btn sec peq', onclick: async (ev) => {
+            // valor vazio ou zero aqui derrubava todos os envios: só salva inteiro dentro dos limites
+            const ok = inteiroValido(v.value, lim);
+            if (ok.erro) { v.focus(); return toast(ok.erro, 4000); }
+            ev.currentTarget.disabled = true;
+            const { error: e } = await sb.from('ck_config').update({ valor: String(ok.valor) }).eq('chave', c.chave);
+            ev.currentTarget.disabled = false;
             if (e) return toast(msgErro(e));
+            v.value = ok.valor;
             toast('Salvo.');
           } }, 'Salvar'));
       })));

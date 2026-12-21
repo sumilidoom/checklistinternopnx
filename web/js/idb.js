@@ -49,11 +49,45 @@ function loja(nome) {
     limpar: () => tx(nome, 'readwrite', (s) => { s.clear(); }),
   };
 }
-export const rascunhos = loja('rascunhos');
+const rascunhosBase = loja('rascunhos');
 export const fila = loja('fila');
 
-// ao sair: apaga dados e memória do usuário (a fila de envio fica, para não perder checklist)
+// Rascunhos guardados POR USUÁRIO: no celular compartilhado, quem sai não perde o que começou,
+// e quem entra depois não vê nem apaga o rascunho do outro. A chave guardada é "<usuário>|<chave>".
+let donoAtual = () => null;
+export function definirDonoRascunhos(fn) { donoAtual = fn; }
+const prefixo = () => `${donoAtual() || 'anon'}|`;
+const ehLegado = (v) => !String(v.checklist_id).includes('|'); // gravado antes desta versão
+const meuLegado = (v) => ehLegado(v) && (!v.usuario_id || v.usuario_id === donoAtual());
+const semPrefixo = (v) => ({ ...v, checklist_id: String(v.checklist_id).slice(String(v.checklist_id).indexOf('|') + 1) });
+
+export const rascunhos = {
+  async get(chave) {
+    const v = await rascunhosBase.get(prefixo() + chave);
+    if (v) return semPrefixo(v);
+    const antigo = await rascunhosBase.get(chave);
+    return antigo && meuLegado(antigo) ? antigo : undefined;
+  },
+  async todos() {
+    const p = prefixo();
+    return (await rascunhosBase.todos())
+      .filter((v) => String(v.checklist_id).startsWith(p) || meuLegado(v))
+      .map((v) => (ehLegado(v) ? v : semPrefixo(v)));
+  },
+  async put(v) {
+    await rascunhosBase.put({ ...v, checklist_id: prefixo() + v.checklist_id });
+    const antigo = await rascunhosBase.get(v.checklist_id);
+    if (antigo && meuLegado(antigo)) await rascunhosBase.del(v.checklist_id);
+  },
+  async del(chave) {
+    await rascunhosBase.del(prefixo() + chave);
+    const antigo = await rascunhosBase.get(chave);
+    if (antigo && meuLegado(antigo)) await rascunhosBase.del(chave);
+  },
+};
+
+// ao sair: apaga a memória do usuário (cadastros e telas guardadas).
+// A fila de envio e os rascunhos ficam: são de cada usuário e voltam quando ele entrar de novo.
 export async function limparTudo() {
   await tx('kv', 'readwrite', (s) => { s.clear(); });
-  await rascunhos.limpar();
 }

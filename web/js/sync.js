@@ -6,6 +6,7 @@ import { sb, enviarArquivo } from './supa.js';
 import { fila } from './idb.js';
 import { extensao } from './media.js';
 import { estado } from './estado.js';
+import { ehErroDeRede } from './validar.js';
 
 let rodando = false;
 const ouvintes = new Set();
@@ -29,10 +30,8 @@ export async function enfileirar(item) {
   await avisar();
 }
 
-function erroDeRede(e) {
-  const m = (e && (e.message || String(e))) || '';
-  return !navigator.onLine || /fetch|network|Load failed|timeout|ECONN|502|503|504/i.test(m);
-}
+// sem internet, servidor fora ou tempo-limite: tenta de novo depois (não é erro de regra)
+const erroDeRede = (e) => ehErroDeRede(e, navigator.onLine);
 
 // troca as chaves locais dos arquivos pelos caminhos no Storage:
 // { chave } -> { url } e { xxx_chave } -> { xxx_url }
@@ -72,7 +71,7 @@ export async function sincronizar() {
         const { data, error } = await sb.rpc(item.rpc || 'ck_enviar_execucao', { p: payload });
         if (error) throw error;
         await fila.del(item.id);
-        window.dispatchEvent(new CustomEvent('ck-enviado', { detail: { id: item.id, nome: item.nome, rpc: item.rpc, questionario: !!item.questionario, inspecao: !!item.inspecao, ...data } }));
+        window.dispatchEvent(new CustomEvent('ck-enviado', { detail: { id: item.id, nome: item.nome, rpc: item.rpc, questionario: !!item.questionario, inspecao: !!item.inspecao, ...(data && typeof data === 'object' ? data : {}) } }));
       } catch (e) {
         if (erroDeRede(e)) break; // sem internet: tenta depois
         if (/jwt|token|401/i.test(e.message || '')) { window.dispatchEvent(new Event('ck-sessao-expirada')); break; }

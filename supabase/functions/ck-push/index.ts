@@ -1,6 +1,7 @@
 // Edge Function ck-push
 // Envia como notificação push os alertas ainda não enviados (tabela ck_alertas).
-// Chamada a cada minuto pelo pg_cron (ver 005_agendamentos.sql).
+// Chamada a cada minuto pelo pg_cron (job ck-push; ver migrações 005 e 020).
+// Grava em ck_alertas.push_status o que aconteceu: entregue, sem_aparelho ou falhou.
 // Não usa segredos de função: tudo vem do Vault (migração 016). Publicar com verify_jwt desligado (a função se autentica sozinha).
 //
 // Quando o alerta é dado como "enviado" (enviado_em preenchido):
@@ -70,12 +71,13 @@ Deno.serve(async (req) => {
 
   const invalidas = new Set<string>(); // aparelhos desinscritos
   const concluidos: string[] = [];     // alertas que não precisam mais ser tentados
+  const situacao = new Map<string, "entregue" | "sem_aparelho" | "falhou">(); // ck_alertas.push_status
   const repetir: Alerta[] = [];        // alertas para tentar de novo
   let enviados = 0;
 
   async function processar(a: Alerta) {
     const destinos = ((inscricoes ?? []) as Inscricao[]).filter((i) => i.usuario_id === a.usuario_id);
-    if (!destinos.length) { concluidos.push(a.id); return; }
+    if (!destinos.length) { concluidos.push(a.id); situacao.set(a.id, "sem_aparelho"); return; }
 
     const payload = JSON.stringify({
       title: a.titulo,
@@ -105,7 +107,8 @@ Deno.serve(async (req) => {
     });
     enviados += entregou;
 
-    if (entregou > 0 || transitorias === 0) concluidos.push(a.id);
+    if (entregou > 0) { concluidos.push(a.id); situacao.set(a.id, "entregue"); }
+    else if (transitorias === 0) { concluidos.push(a.id); situacao.set(a.id, "sem_aparelho"); } // todos desinscritos
     else repetir.push(a);
   }
 
@@ -121,9 +124,11 @@ Deno.serve(async (req) => {
     db.from("ck_alertas").update({ push_tentativas: a.push_tentativas + 1 }).eq("id", a.id)
   ));
 
-  const finalizar = [...concluidos, ...desistir];
-  if (finalizar.length) {
-    await db.from("ck_alertas").update({ enviado_em: agora }).in("id", finalizar);
+  desistir.forEach((id) => situacao.set(id, "falhou"));
+  // grava enviado_em + push_status agrupado por situação
+  for (const st of ["entregue", "sem_aparelho", "falhou"] as const) {
+    const ids = [...situacao].filter(([, v]) => v === st).map(([id]) => id);
+    if (ids.length) await db.from("ck_alertas").update({ enviado_em: agora, push_status: st }).in("id", ids);
   }
   if (invalidas.size) {
     await db.from("ck_push_inscricoes").delete().in("id", [...invalidas]);
