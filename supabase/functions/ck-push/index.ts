@@ -1,6 +1,6 @@
 // Edge Function ck-push
 // Envia como notificação push os alertas ainda não enviados (tabela ck_alertas).
-// Chamada a cada minuto pelo pg_cron (job ck-push; ver migrações 005 e 020).
+// Chamada a cada minuto pelo pg_cron (job ck-push; ver migrações 017 e 020).
 // Grava em ck_alertas.push_status o que aconteceu: entregue, sem_aparelho ou falhou.
 // Não usa segredos de função: tudo vem do Vault (migração 016). Publicar com verify_jwt desligado (a função se autentica sozinha).
 //
