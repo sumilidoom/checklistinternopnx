@@ -6,6 +6,8 @@ import { kv, rascunhos } from '../idb.js';
 import { itensFila, tentarDeNovo, descartar } from '../sync.js';
 import { ic } from '../icones.js';
 import { inicioPeriodo, rascunhoVigente } from '../rascunho.js';
+import { devendoNoPeriodo } from '../validar.js';
+import { ativarPush, pushAtivo, pushPossivel } from '../app.js';
 import { h, limpar, agoraLocal, minutos, hhmm, dataHora, dataBR, confirmar, toast, somarDias, numBR, NOMES_DIAS } from '../ui.js';
 
 let avisouOffline = false;
@@ -71,7 +73,8 @@ async function desenhar(main, execs, pendLista, inspExecs = []) {
     if (naFila) return { tipo: naFila.erro ? 'atrasado' : 'fila', texto: naFila.erro ? 'Não enviado' : 'Esperando internet' };
     const ex = execs.find((e) => e.checklist_id === ck.id && e.data_ref >= ini);
     if (ex) return { tipo: 'feito', texto: 'Feito', exec: ex };
-    if (!ck.dias_semana.includes(agora.dow)) return { tipo: 'outro' };
+    // semanal/mensal não feito e o dia marcado já passou: continua em destaque como atrasado
+    if (!ck.dias_semana.includes(agora.dow)) return devendoNoPeriodo(ck, { hoje, feito: false }) ? { tipo: 'atrasado', texto: 'Atrasado' } : { tipo: 'outro' };
     if (agora.minutos > minutos(ck.janela_fim)) return { tipo: 'atrasado', texto: 'Atrasado' };
     return { tipo: 'pendente', texto: 'A fazer' };
   };
@@ -120,7 +123,7 @@ async function desenhar(main, execs, pendLista, inspExecs = []) {
     conteudo.push(h('div', { class: 'bloco' },
       h('h2', null, 'Envio que não foi aceito'),
       comErro.map((f) => h('div', null,
-        h('p', null, h('b', null, f.nome), ` (${dataHora(f.payload.hora_aparelho || f.payload.executado_em)})`),
+        h('p', null, h('b', null, f.nome), ` (${dataHora(f.payload.hora_aparelho || f.payload.executado_em || f.criado_em || f.enfileirado_em)})`),
         h('div', { class: 'erro-msg' }, f.erro),
         h('div', { class: 'acoes' },
           h('button', { class: 'btn sec', onclick: async () => { await tentarDeNovo(f.id); render(main); } }, 'Tentar de novo'),
@@ -176,6 +179,7 @@ async function desenhar(main, execs, pendLista, inspExecs = []) {
     }
   }
 
+  conteudo.splice(2, 0, conviteAvisos());
   limpar(main, conteudo);
   if (!navigator.onLine && !avisouOffline) { avisouOffline = true; toast('Sem internet. Você pode preencher normalmente: o envio acontece quando o sinal voltar.', 4500); }
 }
@@ -239,3 +243,25 @@ function blocoInspecao(ck, { fila, rasc, inspExecs, hoje }) {
   ];
 }
 
+
+// convite para ligar os avisos no celular (primeiro acesso). Some quando ligar ou se a pessoa dispensar.
+function conviteAvisos() {
+  const caixa = h('div');
+  (async () => {
+    if (!navigator.onLine || !pushPossivel()) return;
+    if (await kv.get('convite_avisos_dispensado')) return;
+    if (await pushAtivo().catch(() => true)) return;
+    limpar(caixa, h('div', { class: 'bloco convite-avisos' },
+      h('b', null, 'Ligue os avisos neste celular'),
+      h('p', { class: 'suave pequeno', style: { margin: '.3rem 0 .6rem' } },
+        'Assim você recebe lembrete antes do checklist vencer, pendências novas e temperatura fora do padrão, mesmo com o app fechado. No iPhone, instale o app na Tela de Início primeiro.'),
+      h('div', { class: 'acoes', style: { marginTop: 0 } },
+        h('button', { class: 'btn', onclick: async (ev) => {
+          const btn = ev.currentTarget; // currentTarget vira null depois do await
+          btn.disabled = true;
+          try { await ativarPush(); toast('Avisos ativados.'); limpar(caixa); } catch (e) { btn.disabled = false; toast(msgErro(e), 6000); }
+        } }, ic('aviso', 18), 'Ativar avisos'),
+        h('button', { class: 'btn sec', onclick: async () => { await kv.set('convite_avisos_dispensado', Date.now()); limpar(caixa); } }, 'Agora não'))));
+  })().catch(() => {});
+  return caixa;
+}

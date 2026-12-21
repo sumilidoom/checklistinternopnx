@@ -7,7 +7,7 @@ import { urlAssinada, sb } from '../supa.js';
 import { tirarFoto, novoGravador, urlBlob } from '../media.js';
 import { calcularNota, respostaEfetiva, dentroPadrao, ehTipoQuestionario, questionarioRespondido, calcularPorAspecto, perguntaDaArea, NOME_SEMAFORO } from '../nota.js';
 import { rascunhoVigente } from '../rascunho.js';
-import { h, limpar, toast, modal, verFoto, uuid, hojeISO, dataBR } from '../ui.js';
+import { h, limpar, toast, modal, verFoto, uuid, hojeISO, dataBR, confirmar } from '../ui.js';
 import { carregarPendenciasSetor } from './inicio.js';
 import { ic } from '../icones.js';
 
@@ -73,6 +73,24 @@ export async function render(el, [checklistId, areaId]) {
 
 const salvar = () => rascunhos.put(r);
 const perguntas = () => lista;
+
+// Gravação de áudio: guarda a resposta dona da gravação. Ao sair da tela (botão voltar do Android,
+// troca de rota) a gravação é encerrada e salva NA PERGUNTA EM QUE COMEÇOU, e o microfone é desligado.
+async function finalizarGravacao() {
+  if (!gravador) return;
+  clearInterval(timerGravacao);
+  const g = gravador; gravador = null;
+  try { g.resp.audio = await g.parar(); await salvar(); } catch (e) { console.warn('áudio', e); }
+}
+function cancelarGravacao() {
+  if (!gravador) return;
+  clearInterval(timerGravacao);
+  try { gravador.cancelar(); } catch { /* */ }
+  gravador = null;
+}
+export function aoSair() {
+  if (gravador) finalizarGravacao().then(() => toast('A gravação de áudio foi encerrada e guardada.'));
+}
 const resp = (p) => (r.respostas[p.id] ||= { fotos: { problema: [], depois: [], evidencia: [] } });
 
 // ------------------------------------------------------------------ regras
@@ -362,25 +380,25 @@ function blocoFotos(p, tipo, rotulo) {
     lista.length ? h('div', { class: 'fotos-mini' }, lista.map((b, i) => h('div', { class: 'mini' },
       h('img', { src: urlBlob(b), alt: `Foto ${i + 1}`, onclick: () => verFoto(urlBlob(b)) }),
       h('button', {
-        class: 'tirar', 'aria-label': 'Apagar foto', onclick: async () => {
-          lista.splice(i, 1); await salvar(); desenharDinamico(p, document.getElementById('dinamico')); atualizarRodape(p);
+        class: 'tirar', 'aria-label': `Apagar foto ${i + 1}`, onclick: async () => {
+          if (!await confirmar('Apagar esta foto?', null, 'Apagar', true)) return;
+          lista.splice(i, 1); await salvar(); desenharDinamico(p, document.getElementById('dinamico')); atualizarRodape(p); atualizarFatias();
         },
-      }, ic('fechar', 13))))) : null);
+      }, ic('fechar', 18))))) : null);
 }
 
 function blocoAudio(p, x) {
   const linha = h('div', { class: 'audio-linha' });
   const desenharAudio = () => {
-    if (gravador) {
+    if (gravador && gravador.pid !== p.id) {
+      limpar(linha, h('span', { class: 'suave pequeno' }, 'Há uma gravação em andamento em outra pergunta.'));
+    } else if (gravador) {
       const seg = Math.floor((Date.now() - gravador.inicio) / 1000);
       limpar(linha,
         h('span', { class: 'gravando' }, `Gravando ${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, '0')}`),
         h('button', {
           class: 'btn perigo peq', onclick: async () => {
-            clearInterval(timerGravacao);
-            const g = gravador; gravador = null;
-            x.audio = await g.parar();
-            await salvar();
+            await finalizarGravacao();
             desenharDinamico(p, document.getElementById('dinamico'));
             atualizarRodape(p);
           },
@@ -393,7 +411,9 @@ function blocoAudio(p, x) {
       limpar(linha, h('button', {
         class: 'btn sec peq', onclick: async () => {
           try {
+            if (gravador) return toast('Pare a gravação que está em andamento primeiro.');
             gravador = await novoGravador();
+            gravador.pid = p.id; gravador.resp = x; // a gravação pertence a ESTA pergunta
             timerGravacao = setInterval(desenharAudio, 1000);
             desenharAudio();
           } catch (e) { toast(e.message || 'Não foi possível usar o microfone.'); }
@@ -401,6 +421,8 @@ function blocoAudio(p, x) {
       }, ic('mic', 18), 'Gravar áudio'));
     }
   };
+  // tela redesenhada no meio de uma gravação desta pergunta: o contador passa a atualizar esta linha
+  if (gravador && gravador.pid === p.id) { clearInterval(timerGravacao); timerGravacao = setInterval(desenharAudio, 1000); }
   desenharAudio();
   return linha;
 }
@@ -556,7 +578,22 @@ function telaResumo() {
 
 async function enviar() {
   const botao = document.getElementById('btn-enviar');
+  if (botao?.disabled) return;
+  const rotuloBotao = botao?.textContent;
   if (botao) { botao.disabled = true; botao.textContent = 'Salvando…'; }
+  try {
+    await montarEEnfileirar();
+  } catch (e) {
+    console.error(e);
+    // o rascunho continua guardado: nada se perde
+    if (botao && botao.isConnected) { botao.disabled = false; botao.textContent = rotuloBotao; }
+    toast(/quota|space|storage/i.test(e?.message || '')
+      ? 'O celular está sem espaço para guardar o envio. Libere espaço e toque em Enviar de novo.'
+      : `Não foi possível salvar o envio: ${e?.message || e}. Suas respostas continuam guardadas.`, 7000);
+  }
+}
+
+async function montarEEnfileirar() {
   const arquivos = [];
   const addArq = (blob, chave) => { arquivos.push({ chave, blob }); return chave; };
 
@@ -602,16 +639,18 @@ async function enviar() {
 }
 
 function sairDoChecklist() {
-  if (gravador) { gravador.cancelar(); gravador = null; clearInterval(timerGravacao); }
+  // a gravação só é mexida depois que a pessoa escolhe: "Ficar" continua gravando
   modal((fechar) => h('div', null,
     h('h2', null, 'Sair do checklist?'),
     h('p', null, 'Suas respostas e fotos ficam guardadas neste celular. Você continua de onde parou.'),
+    gravador ? h('p', { class: 'suave pequeno' }, 'A gravação de áudio em andamento será encerrada e guardada.') : null,
     h('div', { class: 'acoes' },
       h('button', { class: 'btn sec', onclick: fechar }, 'Ficar'),
-      h('button', { class: 'btn', onclick: () => { fechar(); location.hash = '#/inicio'; } }, 'Continuar depois')),
+      h('button', { class: 'btn', onclick: async () => { await finalizarGravacao(); fechar(); location.hash = '#/inicio'; } }, 'Continuar depois')),
     h('div', { class: 'acoes' },
       h('button', {
         class: 'btn perigo cheio', onclick: async () => {
+          cancelarGravacao();
           await rascunhos.del(chave); fechar(); location.hash = '#/inicio';
         },
       }, 'Apagar respostas e sair'))));

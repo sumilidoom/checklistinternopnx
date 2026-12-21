@@ -14,18 +14,15 @@ Todo problema encontrado vira registro com responsável, prazo e solução.
 ```
 supabase/
   migrations/
-    001_tabelas.sql          tabelas (prefixo ck_)
-    002_seguranca.sql        funções de apoio, RLS e Storage (bucket ck-evidencias)
-    003_regras.sql           envio do checklist, nota, pendências, alertas, painel
-    004_seed_checklists.sql  setores, 8 checklists e 58 perguntas iniciais
-    005_agendamentos.sql     rotinas a cada 10 min e envio de push a cada 1 min
-    006 a 010                desempenho, módulo Cronogramas e checklist automático
-    011_envio_e_questionarios.sql   regras de envio (completude, limite de hora, 1 por período) + questionários
-    012_pendencias_comentarios.sql  trilha de pendências, reatribuir, prazo com motivo, aviso de comentário
-    013_push_e_storage.sql          push confiável e evidências protegidas
-    014_areas_aspectos_inspecao.sql áreas, aspectos, inspeção da Qualidade e resultados
-    015 e 016                       acesso das funções novas; chaves do push no Vault
-    017_inspecao_modulos.sql        módulos do PDF da Qualidade no lugar dos 4 aspectos iniciais
+    <versão>_ck_NNN_<nome>.sql  uma migração por arquivo, com o MESMO número de versão registrado
+                                no projeto de produção (supabase_migrations.schema_migrations).
+                                001 tabelas · 002 segurança/RLS/Storage · 003 regras · 004 carga inicial
+                                006 desempenho · 007a–d cronogramas · 008 carga dos cronogramas
+                                009 checklist automático · 011 questionários e painel · 012 pendências
+                                013 push e storage · 014a–c áreas, aspectos e inspeção · 015/016 push no Vault
+                                017 agendamento do push · 018 módulos da Inspeção
+                                019 permissões fechadas (auditoria 21/12/2026)
+                                020 ajustes da auditoria: avisos, push por aparelho, pendência avulsa, storage
   tests/database/            testes do banco (pgTAP): supabase test db
   functions/
     ck-admin-usuarios/       cria usuários e redefine PIN (só gerência)
@@ -42,10 +39,13 @@ de outros sistemas (ex.: `epi_*` do Estoque PI) sem conflito.
 ## Instalação
 
 ### 1. Banco de dados
-No Supabase, abra **SQL Editor** e rode, nesta ordem:
-`001_tabelas.sql`, `002_seguranca.sql`, `003_regras.sql`, `004_seed_checklists.sql` e depois as migrações
-`006` a `009` e `011` a `017` (a `005` e a `010` são os agendamentos, passo 3; a `016` precisa da extensão Vault). A `014` substitui a função de
-envio das migrações `003`, `009` e `011`: sempre vale a mais nova. **Aplique as migrações antes de publicar o app.**
+Com o Supabase CLI ligado ao projeto (`supabase link`), rode `supabase db push`: as migrações
+são aplicadas em ordem de versão. Os nomes dos arquivos seguem o histórico de produção, então em
+produção o `db push` só aplica o que for novo. Para conferir antes: `supabase migration list`.
+**Aplique as migrações antes de publicar o app.**
+
+Ao criar uma migração nova pelo painel ou pelo MCP do Supabase, renomeie o arquivo do repositório
+com a versão que ficou registrada em produção, para os dois históricos continuarem iguais.
 
 ### 2. Edge Functions
 Com o [Supabase CLI](https://supabase.com/docs/guides/cli) instalado, na pasta do repositório:
@@ -63,8 +63,9 @@ supabase functions deploy ck-push --no-verify-jwt
 ```
 
 ### 3. Agendamentos
-Em **Database > Extensions**, ative `pg_cron` e `pg_net`. Abra `005_agendamentos.sql`, troque
-`<PROJETO>` e `<CHAVE_SERVICE_ROLE>` e rode no SQL Editor.
+Em **Database > Extensions**, ative `pg_cron` e `pg_net`. Os agendamentos são criados pelas migrações
+`017` (envio do push, já com a URL do projeto de produção — troque se instalar em outro projeto) e
+`020` (rotinas a cada 10 min, cronogramas de hora em hora e limpeza diária dos avisos).
 
 ### 4. Configurar o app
 Edite `web/js/config.js`:
@@ -105,7 +106,7 @@ A Qualidade inspeciona cada **área** (Pão, Salgado, Confeitaria/Bolos, Estoque
 **módulos** do "Checklist Qualidade Pannemix": **Higienização**, **BPF e pessoas**, **Pragas**,
 **Recebimento/estoque** e **Cadeia fria**. No sistema os módulos são os "aspectos". Cada módulo tem o campo
 "quando / onde verificar" (ex.: Higienização: antes de liberar cada área e rondas; Pragas: diariamente), que aparece para
-quem inspeciona. Áreas, módulos e perguntas são editáveis no Admin (migração `017`).
+quem inspeciona. Áreas, módulos e perguntas são editáveis no Admin (migração `018`).
 - **Início** (para a Qualidade e a gerência): um cartão por área, com a última nota de cada aspecto. Tocar no cartão abre a
   inspeção daquela área. As perguntas são agrupadas por aspecto, e há perguntas que valem só para algumas áreas
   (ex.: o transporte refrigerado só na Expedição). Todas aceitam "Não se aplica", por exemplo temperatura de câmara numa
@@ -177,7 +178,7 @@ Já vêm ligadas pela migração `016` e pela Edge Function `ck-push`, sem digit
 - Os segredos são próprios dos checklists. **Não** use os segredos de função `VAPID_*` do projeto: outros sistemas
   (agenda, transferências) usam esses nomes.
 - Para instalar em outro projeto: aplique as migrações, publique `supabase/functions/ck-push` **com verificação de JWT
-  desligada** (a função se autentica pelo segredo) e agende o `ck-push` (modelo em `005_agendamentos.sql`).
+  desligada** (a função se autentica pelo segredo) e agende o `ck-push` (modelo na migração `017_agendar_push`).
 - Cada usuário toca em **Ativar avisos** na aba Avisos, no próprio celular. No iPhone, só com o app instalado pela tela de início.
 
 A função tenta de novo quando o serviço de push falha por erro passageiro (até 5 vezes) e remove sozinha os aparelhos
@@ -217,7 +218,7 @@ Aba **Cronogramas** no mesmo site, com o mesmo login, fotos, modo offline e avis
 - Permissões: gerência pode tudo; gestores de Limpeza e Manutenção editam as tarefas do próprio setor
   (chave liga/desliga em Admin > Ajustes); Qualidade e Produção só visualizam.
 - Rotina de hora em hora (`ck_cr_rotina`, pg_cron): marca atrasadas e gera os avisos (tarefas do dia, máquina que vai parar,
-  atraso). Migrações `007` a `010`.
+  atraso). Migrações `007a` a `009`.
 
 ## Fase 2 (estrutura já pronta)
 - `ck_pendencias.referencia_externa`: para enviar pendências da Manutenção como chamado ao

@@ -1,62 +1,6 @@
--- =====================================================================
--- 011 - Regras de envio mais rígidas + Questionários
---
---  1) Completude: o servidor confere se TODAS as perguntas ativas foram respondidas
---     (perguntas criadas depois que o aparelho baixou o cadastro não contam).
---  2) Limite de hora: checklist preenchido há mais de 'limite_envio_horas' é recusado;
---     o atraso entre preencher e enviar fica registrado (atraso_envio_min).
---  3) Unicidade por período: um checklist diário/semanal/mensal só entra uma vez no período.
---  4) Checklist desativado antes do preenchimento não é mais aceito.
---  5) Questionários: formulários avulsos (sem janela de horário), com perguntas de
---     texto, escolha única, múltipla escolha e escala, criados no Admin.
---
--- Esta é a versão VIGENTE de ck_enviar_execucao (substitui as das migrações 003 e 009).
--- =====================================================================
+-- ck_014b_enviar_execucao_inspecao — texto exatamente como foi aplicado em produção (supabase_migrations.schema_migrations).
+-- Os comentários explicativos estão na versão anterior do repo (git log).
 
--- ---------------------------------------------------------------------
--- Estrutura
--- ---------------------------------------------------------------------
-alter table ck_checklists add column if not exists tipo text not null default 'checklist';
-alter table ck_checklists add column if not exists descricao text;
-alter table ck_checklists add column if not exists valido_ate date;   -- questionário: último dia para responder
-
-alter table ck_checklists drop constraint if exists ck_checklists_tipo_check;
-alter table ck_checklists add constraint ck_checklists_tipo_check check (tipo in ('checklist', 'questionario'));
-alter table ck_checklists drop constraint if exists ck_checklists_frequencia_check;
-alter table ck_checklists add constraint ck_checklists_frequencia_check
-  check (frequencia in ('diario', 'semanal', 'mensal', 'avulso'));
-alter table ck_checklists drop constraint if exists ck_checklists_tipo_freq;
-alter table ck_checklists add constraint ck_checklists_tipo_freq
-  check ((tipo = 'questionario') = (frequencia = 'avulso'));
-
-alter table ck_perguntas add column if not exists opcoes jsonb;                       -- ["Sim","Não"] (escolha / múltipla)
-alter table ck_perguntas add column if not exists obrigatoria boolean not null default true;
-alter table ck_perguntas drop constraint if exists ck_perguntas_tipo_check;
-alter table ck_perguntas add constraint ck_perguntas_tipo_check
-  check (tipo in ('ok_problema', 'numero', 'informativo', 'texto', 'escolha', 'multipla', 'escala'));
-alter table ck_perguntas drop constraint if exists ck_perguntas_opcoes_check;
-alter table ck_perguntas add constraint ck_perguntas_opcoes_check
-  check (tipo not in ('escolha', 'multipla')
-         or (jsonb_typeof(opcoes) = 'array' and jsonb_array_length(opcoes) >= 2));
-
-alter table ck_respostas add column if not exists valor_texto text;
-alter table ck_respostas add column if not exists opcoes_escolhidas jsonb;
-alter table ck_execucoes add column if not exists atraso_envio_min int;
-
-insert into ck_config (chave, valor, descricao) values
-  ('limite_envio_horas', '48', 'Horas máximas entre preencher e enviar um checklist (depois disso o envio é recusado)')
-on conflict (chave) do nothing;
-
--- ---------------------------------------------------------------------
--- Envio do checklist / questionário
--- p = {
---   id, checklist_id, hora_aparelho, base_em,
---   respostas: [{ pergunta_id, resposta, valor_numerico, valor_texto, opcoes_escolhidas,
---                 descricao, audio_url, resolvido_na_hora, setor_responsavel,
---                 fotos: [{tipo, url}] }]
--- }
--- base_em = quando o aparelho baixou o cadastro (define quais perguntas eram obrigatórias)
--- ---------------------------------------------------------------------
 create or replace function ck_enviar_execucao(p jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
@@ -104,6 +48,12 @@ declare
   v_atr_qtd    int;
   v_atr_txt    text;
   v_falta      text;
+  v_insp       boolean;
+  v_area_id    uuid;
+  v_area_nome  text;
+  v_asp_nome   text;
+  v_asp_setor  uuid;
+  v_titulo     text;
 begin
   if v_uid is null then
     raise exception 'Faça login de novo para enviar.';
@@ -126,6 +76,16 @@ begin
   end if;
   if v_perfil.perfil <> 'gerencia' and v_ck.setor_id is distinct from v_perfil.setor_id then
     raise exception 'Este checklist é de outro setor.';
+  end if;
+
+  -- inspeção da Qualidade: avalia uma ÁREA (Pão, Salgado...). Checklist e questionário não têm área.
+  v_insp := v_ck.tipo = 'inspecao';
+  if v_insp then
+    v_area_id := nullif(p->>'area_id', '')::uuid;
+    select nome into v_area_nome from ck_areas where id = v_area_id and ativo;
+    if v_area_nome is null then
+      raise exception 'Escolha a área que está sendo inspecionada.';
+    end if;
   end if;
 
   if jsonb_array_length(coalesce(p->'respostas', '[]')) = 0 then
@@ -167,10 +127,11 @@ begin
     select e.enviado_em, u.nome into v_dup
       from ck_execucoes e join ck_perfis u on u.id = e.usuario_id
      where e.checklist_id = v_ck.id and e.data_ref >= v_ini_per and e.data_ref < v_fim_per
+       and e.area_id is not distinct from v_area_id
      limit 1;
     if found then
-      raise exception 'Este checklist já foi enviado neste período por % (%).',
-        v_dup.nome, to_char(v_dup.enviado_em at time zone 'America/Fortaleza', 'DD/MM "às" HH24:MI');
+      raise exception 'Este % já foi enviado neste período por % (%).',
+        case when v_insp then 'checklist da área ' || v_area_nome else 'checklist' end, v_dup.nome, to_char(v_dup.enviado_em at time zone 'America/Fortaleza', 'DD/MM "às" HH24:MI');
     end if;
   end if;
 
@@ -178,12 +139,12 @@ begin
   v_corte := least(coalesce(nullif(p->>'base_em', '')::timestamptz, v_hora), v_hora);
 
   insert into ck_execucoes (id, checklist_id, versao, setor_id, usuario_id, hora_aparelho,
-                            data_ref, dentro_janela, atraso_envio_min)
+                            data_ref, dentro_janela, atraso_envio_min, area_id)
   values (v_exec_id, v_ck.id, v_ck.versao, v_ck.setor_id, v_uid, v_hora, v_local::date,
-          v_ck.frequencia = 'avulso'
+          v_ck.frequencia = 'avulso' or v_insp
             or (v_local::time between v_ck.janela_inicio and v_ck.janela_fim
                 and extract(dow from v_local)::smallint = any(v_ck.dias_semana)),
-          v_atraso);
+          v_atraso, v_area_id);
 
   select nome into v_setor_nome from ck_setores where id = v_ck.setor_id;
 
@@ -192,6 +153,14 @@ begin
     if not found then
       raise exception 'Pergunta % não pertence a este checklist.', v_r->>'pergunta_id';
     end if;
+    if v_insp and coalesce(cardinality(v_q.area_ids), 0) > 0 and not (v_area_id = any(v_q.area_ids)) then
+      raise exception 'A pergunta "%" não vale para a área %.', v_q.texto, v_area_nome;
+    end if;
+    v_asp_nome := null; v_asp_setor := null;
+    if v_q.aspecto_id is not null then
+      select a.nome, a.setor_responsavel_id into v_asp_nome, v_asp_setor from ck_aspectos a where a.id = v_q.aspecto_id;
+    end if;
+    v_titulo := case when v_insp then v_area_nome || coalesce(' · ' || v_asp_nome, '') || ': ' || v_q.texto else v_q.texto end;
     if v_q.id = any(v_vistos) then
       raise exception 'Pergunta respondida duas vezes: %', v_q.texto;
     end if;
@@ -293,6 +262,10 @@ begin
 
     -- regras de quando é "Tem problema"
     if v_resp = 'problema' then
+      if v_insp then
+        v_resolvido := false;                                   -- quem inspeciona não resolve: abre pendência
+        v_setor_resp := coalesce(v_setor_resp, v_asp_setor);    -- padrão: setor responsável pelo aspecto
+      end if;
       if v_desc is null and v_audio is null then
         raise exception 'Conte o que aconteceu (texto ou áudio) em: %', v_q.texto;
       end if;
@@ -319,9 +292,9 @@ begin
 
     insert into ck_respostas (execucao_id, pergunta_id, ordem_copia, texto_pergunta_copia, tipo_copia,
                               unidade_copia, valor_min_copia, valor_max_copia, peso_copia, critico_copia,
-                              resposta, valor_numerico, descricao, audio_url, resolvido_na_hora)
+                              resposta, valor_numerico, descricao, audio_url, resolvido_na_hora, aspecto_id)
     values (v_exec_id, v_q.id, v_q.ordem, v_q.texto, v_q.tipo, v_q.unidade, v_q.valor_min, v_q.valor_max,
-            v_q.peso, v_q.critico, v_resp, v_valor, v_desc, v_audio, v_resolvido)
+            v_q.peso, v_q.critico, v_resp, v_valor, v_desc, v_audio, v_resolvido, v_q.aspecto_id)
     returning id into v_resp_id;
 
     for v_f in select * from jsonb_array_elements(coalesce(v_r->'fotos', '[]')) loop
@@ -347,7 +320,7 @@ begin
                                    resolucao_texto, foto_depois_url, resolvida_por, resolvida_em,
                                    confirmada_por, confirmada_em)
         values (v_resp_id, v_exec_id, v_ck.setor_id, v_ck.setor_id, v_uid,
-                v_q.texto, v_desc, v_audio, v_foto_prob, now(), 'confirmada', v_q.critico,
+                v_titulo, v_desc, v_audio, v_foto_prob, now(), 'confirmada', v_q.critico,
                 'Resolvido na hora pelo gestor.', v_foto_dep, v_uid, now(), v_uid, now());
       else
         v_prazo := now() + make_interval(hours => case when v_q.critico
@@ -356,12 +329,16 @@ begin
         insert into ck_pendencias (resposta_id, execucao_id, setor_origem, setor_responsavel, aberta_por,
                                    titulo, descricao, audio_url, foto_antes_url, prazo, status, critico)
         values (v_resp_id, v_exec_id, v_ck.setor_id, v_setor_resp, v_uid,
-                v_q.texto, v_desc, v_audio, v_foto_prob, v_prazo, 'aberta', v_q.critico)
+                v_titulo, v_desc, v_audio, v_foto_prob, v_prazo, 'aberta', v_q.critico)
         returning id into v_pend_id;
 
         perform ck_alertar(array(select ck_destinatarios(array[v_setor_resp], false)),
           'pendencia_aberta', 'Nova pendência para o seu setor',
           v_setor_nome || ': ' || v_q.texto, '#/pendencias/' || v_pend_id, 'pend:' || v_pend_id);
+      end if;
+
+      if v_insp then
+        update ck_pendencias set area_id = v_area_id, aspecto_id = v_q.aspecto_id where resposta_id = v_resp_id;
       end if;
 
       v_link := '#/execucao/' || v_exec_id;
@@ -374,9 +351,9 @@ begin
           v_setor_nome || ': ' || v_q.texto || ' = ' || v_valor || coalesce(' ' || v_q.unidade, ''),
           v_link, 'temp:' || v_resp_id);
       elsif v_q.critico then
-        perform ck_alertar(array(select ck_destinatarios(array[v_ck.setor_id], true)),
+        perform ck_alertar(array(select ck_destinatarios(array[v_ck.setor_id, v_setor_resp], true)),
           'critico', 'Item crítico com problema',
-          v_setor_nome || ': ' || v_q.texto, v_link, 'crit:' || v_resp_id);
+          case when v_insp then v_titulo else v_setor_nome || ': ' || v_q.texto end, v_link, 'crit:' || v_resp_id);
       end if;
     end if;
   end loop;
@@ -385,7 +362,8 @@ begin
   select string_agg(q.texto, '; ' order by q.ordem) into v_falta
     from ck_perguntas q
    where q.checklist_id = v_ck.id and q.ativo and q.obrigatoria
-     and q.criado_em <= v_corte and not (q.id = any(v_vistos));
+     and q.criado_em <= v_corte and not (q.id = any(v_vistos))
+     and (not v_insp or coalesce(cardinality(q.area_ids), 0) = 0 or v_area_id = any(q.area_ids));
   if v_falta is not null then
     raise exception 'Faltam respostas (o cadastro foi atualizado). Abra o checklist de novo e responda: %', left(v_falta, 400);
   end if;
@@ -402,143 +380,30 @@ begin
          qtd_ok = v_qtd_ok, qtd_problema = v_qtd_prob, qtd_na = v_qtd_na
    where id = v_exec_id;
 
+  -- nota de cada aspecto (Limpeza, Organização...) da inspeção
+  if v_insp then
+    insert into ck_execucao_aspectos (execucao_id, aspecto_id, nota, semaforo, qtd_ok, qtd_problema, qtd_na, teve_critico)
+    select v_exec_id, x.aspecto_id,
+           case when x.tot > 0 then x.nota end,
+           case when x.tot = 0 then null when x.nota >= 90 then 'verde' when x.nota >= 75 then 'amarelo' else 'vermelho' end,
+           x.qtd_ok, x.qtd_prob, x.qtd_na, x.crit
+      from (select r.aspecto_id,
+                   coalesce(sum(r.peso_copia) filter (where r.resposta in ('ok', 'problema')), 0) as tot,
+                   case when bool_or(r.critico_copia and r.resposta = 'problema')
+                        then least(74, round(coalesce(sum(r.peso_copia) filter (where r.resposta = 'ok'), 0)::numeric
+                             / nullif(sum(r.peso_copia) filter (where r.resposta in ('ok', 'problema')), 0) * 100, 1))
+                        else round(coalesce(sum(r.peso_copia) filter (where r.resposta = 'ok'), 0)::numeric
+                             / nullif(sum(r.peso_copia) filter (where r.resposta in ('ok', 'problema')), 0) * 100, 1) end as nota,
+                   count(*) filter (where r.resposta = 'ok') as qtd_ok,
+                   count(*) filter (where r.resposta = 'problema') as qtd_prob,
+                   count(*) filter (where r.resposta = 'na') as qtd_na,
+                   coalesce(bool_or(r.critico_copia and r.resposta = 'problema'), false) as crit
+              from ck_respostas r where r.execucao_id = v_exec_id and r.aspecto_id is not null
+             group by r.aspecto_id) x;
+  end if;
+
   return jsonb_build_object('id', v_exec_id, 'nota', v_nota, 'semaforo', v_semaforo, 'repetido', false,
-                            'atraso_min', v_atraso);
+                            'atraso_min', v_atraso, 'area_id', v_area_id);
 end $$;
 
 grant execute on function ck_enviar_execucao(jsonb) to authenticated;
-
--- ---------------------------------------------------------------------
--- Atrasos: só checklists (questionário avulso não tem janela nem atraso)
--- ---------------------------------------------------------------------
-create or replace function ck_verificar_atrasos() returns int
-language plpgsql security definer set search_path = public as $$
-declare
-  v_agora timestamp := now() at time zone 'America/Fortaleza';
-  v_hoje  date := v_agora::date;
-  v_ger   numeric := ck_config_num('atraso_gerencia_horas', 2);
-  c       record;
-  v_n     int := 0;
-begin
-  for c in
-    select ck.*, s.nome as setor_nome
-      from ck_checklists ck join ck_setores s on s.id = ck.setor_id
-     where ck.ativo and s.ativo and ck.tipo = 'checklist'
-       and extract(dow from v_hoje)::smallint = any(ck.dias_semana)
-       and v_agora::time > ck.janela_fim
-       and not exists (
-             select 1 from ck_execucoes e
-              where e.checklist_id = ck.id
-                and e.data_ref >= case ck.frequencia
-                                   when 'diario'  then v_hoje
-                                   when 'semanal' then date_trunc('week', v_hoje)::date
-                                   else date_trunc('month', v_hoje)::date end)
-  loop
-    perform ck_alertar(array(select ck_destinatarios(array[c.setor_id], false)),
-      'atraso', 'Checklist não enviado', c.setor_nome || ': ' || c.nome || ' (até ' || to_char(c.janela_fim, 'HH24:MI') || ')',
-      '#/inicio', 'atraso:' || c.id || ':' || v_hoje);
-    if v_agora::time > c.janela_fim + make_interval(hours => v_ger::int) then
-      perform ck_alertar(array(select ck_destinatarios(null, true)),
-        'atraso', 'Checklist não enviado', c.setor_nome || ': ' || c.nome || ' (até ' || to_char(c.janela_fim, 'HH24:MI') || ')',
-        '#/painel', 'atraso_ger:' || c.id || ':' || v_hoje);
-    end if;
-    v_n := v_n + 1;
-  end loop;
-  return v_n;
-end $$;
-revoke execute on function ck_verificar_atrasos() from public, anon, authenticated;
-
--- ---------------------------------------------------------------------
--- Painel da Gerência: só conta checklists (questionários ficam de fora das notas e da aderência);
--- o dia de hoje só entra em "esperados" depois que a janela do checklist fecha.
--- ---------------------------------------------------------------------
-create or replace function ck_painel(p_ini date, p_fim date) returns jsonb
-language plpgsql stable security definer set search_path = public as $$
-declare
-  v_hoje date := ck_hoje();
-  v_hora time := (now() at time zone 'America/Fortaleza')::time;
-  v_fim_ef date := least(p_fim, v_hoje);
-  v jsonb;
-begin
-  if not ck_eh_gerencia() then
-    raise exception 'Painel disponível só para a gerência.';
-  end if;
-
-  with setores as (select * from ck_setores where ativo),
-  ex as (
-    select e.* from ck_execucoes e join ck_checklists c on c.id = e.checklist_id where c.tipo = 'checklist'
-  ),
-  cartoes as (
-    select s.id, s.nome, s.codigo,
-      (select round(avg(nota), 1) from ex e where e.setor_id = s.id and e.data_ref = v_hoje) as nota_dia,
-      (select round(avg(nota), 1) from ex e where e.setor_id = s.id and e.data_ref >= date_trunc('week', v_hoje)::date) as nota_semana,
-      (select round(avg(nota), 1) from ex e where e.setor_id = s.id and e.data_ref >= date_trunc('month', v_hoje)::date) as nota_mes,
-      (select round(avg(nota), 1) from ex e where e.setor_id = s.id and e.data_ref between p_ini and p_fim) as nota_periodo
-    from setores s
-  ),
-  evolucao as (
-    select e.setor_id, e.data_ref, round(avg(e.nota), 1) as nota
-      from ex e
-     where e.data_ref between p_ini and p_fim and e.nota is not null
-     group by 1, 2
-  ),
-  top_perg as (
-    select r.pergunta_id, max(r.texto_pergunta_copia) as texto, max(s.nome) as setor,
-           count(*) filter (where r.resposta = 'problema') as problemas,
-           count(*) filter (where r.resposta in ('ok', 'problema')) as respostas
-      from ck_respostas r
-      join ex e on e.id = r.execucao_id
-      join ck_setores s on s.id = e.setor_id
-     where e.data_ref between p_ini and p_fim
-     group by r.pergunta_id
-    having count(*) filter (where r.resposta = 'problema') > 0
-     order by problemas desc, respostas desc
-     limit 10
-  ),
-  pend as (
-    select s.id as setor_id, s.nome,
-      count(p.*) filter (where p.status in ('aberta', 'em_andamento', 'reaberta')) as abertas,
-      count(p.*) filter (where p.status in ('aberta', 'em_andamento', 'reaberta') and p.prazo < now()) as vencidas,
-      count(p.*) filter (where p.status = 'resolvida') as aguardando_confirmacao
-    from setores s left join ck_pendencias p on p.setor_responsavel = s.id
-    group by s.id, s.nome
-  ),
-  dias as (select d::date as dia from generate_series(p_ini, v_fim_ef, interval '1 day') d),
-  esperado as (
-    -- quantos envios eram esperados por checklist no período (hoje só conta depois que a janela fecha)
-    select ck.id as checklist_id, ck.setor_id,
-      case ck.frequencia
-        when 'diario' then (select count(*) from dias
-                             where extract(dow from dia)::smallint = any(ck.dias_semana)
-                               and (dia < v_hoje or v_hora > ck.janela_fim))
-        when 'semanal' then (select count(distinct date_trunc('week', dia)) from dias
-                              where extract(dow from dia)::smallint = any(ck.dias_semana)
-                                and (dia < v_hoje or v_hora > ck.janela_fim))
-        else (select count(distinct date_trunc('month', dia)) from dias
-               where extract(dow from dia)::smallint = any(ck.dias_semana)
-                 and (dia < v_hoje or v_hora > ck.janela_fim))
-      end as qtd
-    from ck_checklists ck where ck.ativo and ck.tipo = 'checklist'
-  ),
-  aderencia as (
-    select s.id as setor_id, s.nome as setor, coalesce(g.nome, '—') as gestor,
-      coalesce((select sum(qtd) from esperado x where x.setor_id = s.id), 0) as esperados,
-      (select count(*) from ex e where e.setor_id = s.id and e.data_ref between p_ini and p_fim) as enviados,
-      (select count(*) from ex e where e.setor_id = s.id and e.data_ref between p_ini and p_fim and e.dentro_janela) as no_horario
-    from setores s left join ck_perfis g on g.id = s.gestor_id
-  )
-  select jsonb_build_object(
-    'setores',   (select coalesce(jsonb_agg(to_jsonb(c) order by c.nome), '[]') from cartoes c),
-    'evolucao',  (select coalesce(jsonb_agg(to_jsonb(e) order by e.data_ref), '[]') from evolucao e),
-    'top_perguntas', (select coalesce(jsonb_agg(to_jsonb(t)), '[]') from top_perg t),
-    'pendencias',(select coalesce(jsonb_agg(to_jsonb(p) order by p.nome), '[]') from pend p),
-    'aderencia', (select coalesce(jsonb_agg(jsonb_build_object(
-                      'setor', a.setor, 'gestor', a.gestor, 'esperados', a.esperados,
-                      'enviados', a.enviados, 'no_horario', a.no_horario,
-                      'percentual', case when a.esperados > 0
-                                         then round(least(a.no_horario, a.esperados)::numeric / a.esperados * 100, 0) end)
-                    order by a.setor), '[]') from aderencia a)
-  ) into v;
-  return v;
-end $$;
-grant execute on function ck_painel(date, date) to authenticated;

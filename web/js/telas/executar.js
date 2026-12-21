@@ -2,13 +2,27 @@
 import { sb, msgErro, urlAssinada } from '../supa.js';
 import { comMemoria } from '../estado.js';
 import { rascunhos } from '../idb.js';
-import { enfileirar, sincronizar } from '../sync.js';
+import { enfileirar, sincronizar, itensFila } from '../sync.js';
 import { tirarFoto, escolherArquivo, novoGravador, urlBlob } from '../media.js';
 import { ic } from '../icones.js';
-import { h, limpar, toast, modal, verFoto, uuid, hojeISO, dataBR, esqueleto } from '../ui.js';
+import { h, limpar, toast, modal, verFoto, uuid, hojeISO, dataBR, esqueleto, confirmar } from '../ui.js';
 import { TIPO } from './cronogramas.js';
 
 let raiz, o, t, r, gravador, timer;
+
+// sem internet, a tela de detalhe da ocorrência não abre: volta para a agenda (que fica guardada)
+const destinoSaida = () => (navigator.onLine && o ? `#/cronogramas/ocorrencia/${o.id}` : '#/cronogramas');
+
+// gravação: ao sair da tela é encerrada e guardada no registro, e o microfone é desligado
+async function finalizarGravacao() {
+  if (!gravador) return;
+  clearInterval(timer);
+  const g = gravador; gravador = null;
+  try { r.audio = await g.parar(); await salvar(); } catch (e) { console.warn('áudio', e); }
+}
+export function aoSair() {
+  if (gravador) finalizarGravacao().then(() => toast('A gravação de áudio foi encerrada e guardada.'));
+}
 
 export async function render(el, [ocorrenciaId]) {
   raiz = el;
@@ -24,6 +38,15 @@ export async function render(el, [ocorrenciaId]) {
   }
   if (!o) return limpar(el, h('main', { class: 'wrap' }, h('div', { class: 'vazio' }, 'Abra esta tarefa com internet uma vez para poder registrar sem sinal.'), h('a', { class: 'btn sec', href: '#/cronogramas' }, 'Voltar')));
   t = o.tarefa;
+  // registro desta data já está na fila (sem internet): não deixa registrar de novo
+  const naFila = (await itensFila()).find((f) => f.rpc === 'ck_cr_registrar_execucao' && f.payload?.ocorrencia_id === o.id);
+  if (naFila) {
+    return limpar(el, h('main', { class: 'wrap' },
+      h('div', { class: naFila.erro ? 'erro-msg' : 'vazio' }, naFila.erro
+        ? `Este registro não foi aceito: ${naFila.erro}. Veja em Início > Envio que não foi aceito.`
+        : 'Esta data já foi registrada neste celular e está esperando internet para enviar.'),
+      h('a', { class: 'btn sec', href: '#/cronogramas' }, 'Voltar à agenda')));
+  }
   if (!['prevista', 'atrasada'].includes(o.status)) {
     return limpar(el, h('main', { class: 'wrap' }, h('div', { class: 'vazio' }, 'Esta data já foi registrada.'), h('a', { class: 'btn sec', href: `#/cronogramas/ocorrencia/${o.id}` }, 'Ver registro')));
   }
@@ -113,7 +136,7 @@ function blocoFotos(tipo, rotulo) {
       ic('camera', 22), lista.length ? 'Tirar outra foto' : rotulo),
     lista.length ? h('div', { class: 'fotos-mini' }, lista.map((b, i) => h('div', { class: 'mini' },
       h('img', { src: urlBlob(b), alt: `Foto ${i + 1}`, onclick: () => verFoto(urlBlob(b)) }),
-      h('button', { class: 'tirar', 'aria-label': 'Apagar foto', onclick: async () => { lista.splice(i, 1); await salvar(); desenhar(); } }, ic('fechar', 13))))) : null);
+      h('button', { class: 'tirar', 'aria-label': `Apagar foto ${i + 1}`, onclick: async () => { if (!await confirmar('Apagar esta foto?', null, 'Apagar', true)) return; lista.splice(i, 1); await salvar(); desenhar(); } }, ic('fechar', 18))))) : null);
 }
 
 function blocoCertificado() {
@@ -123,7 +146,7 @@ function blocoCertificado() {
       ic('clipe', 22), lista.length ? 'Anexar outro' : 'Foto ou PDF do certificado'),
     lista.length ? h('div', { class: 'fotos-mini' }, lista.map((b, i) => h('div', { class: 'mini' },
       (b.type || '').includes('pdf') ? h('div', { class: 'anexo-pdf' }, ic('clipe', 16), 'PDF') : h('img', { src: urlBlob(b), alt: 'Certificado' }),
-      h('button', { class: 'tirar', 'aria-label': 'Remover', onclick: async () => { lista.splice(i, 1); await salvar(); desenhar(); } }, ic('fechar', 13))))) : null);
+      h('button', { class: 'tirar', 'aria-label': `Remover anexo ${i + 1}`, onclick: async () => { if (!await confirmar('Remover este anexo?', null, 'Remover', true)) return; lista.splice(i, 1); await salvar(); desenhar(); } }, ic('fechar', 18))))) : null);
 }
 
 function blocoProblema() {
@@ -135,16 +158,17 @@ function blocoProblema() {
     if (gravador) {
       const s = Math.floor((Date.now() - gravador.inicio) / 1000);
       limpar(audio, h('span', { class: 'gravando' }, `Gravando ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`),
-        h('button', { class: 'btn perigo peq', onclick: async () => { clearInterval(timer); const g = gravador; gravador = null; r.audio = await g.parar(); await salvar(); desenhar(); } }, ic('parar', 16), 'Parar'));
+        h('button', { class: 'btn perigo peq', onclick: async () => { await finalizarGravacao(); desenhar(); } }, ic('parar', 16), 'Parar'));
     } else if (r.audio) {
       limpar(audio, h('audio', { controls: true, src: urlBlob(r.audio), style: { maxWidth: '100%' } }),
         h('button', { class: 'btn sec peq', onclick: async () => { r.audio = null; await salvar(); desenhar(); } }, 'Apagar áudio'));
     } else {
       limpar(audio, h('button', { class: 'btn sec peq', onclick: async () => {
-        try { gravador = await novoGravador(); timer = setInterval(desenharAudio, 1000); desenharAudio(); } catch (e) { toast(e.message || 'Não foi possível usar o microfone.'); }
+        try { if (gravador) return; gravador = await novoGravador(); timer = setInterval(desenharAudio, 1000); desenharAudio(); } catch (e) { toast(e.message || 'Não foi possível usar o microfone.'); }
       } }, ic('mic', 18), 'Gravar áudio'));
     }
   };
+  if (gravador) { clearInterval(timer); timer = setInterval(desenharAudio, 1000); } // tela redesenhada no meio da gravação
   desenharAudio();
   return h('div', { style: { marginTop: '12px' } },
     h('p', { class: 'suave pequeno' }, 'Fica no histórico do equipamento e aparece em destaque no painel. Não abre chamado.'),
@@ -154,7 +178,22 @@ function blocoProblema() {
 async function enviar() {
   if (falta()) return toast(falta());
   const b = document.getElementById('btn-registrar');
+  if (b?.disabled) return;
+  const rotulo = b?.textContent;
   if (b) { b.disabled = true; b.textContent = 'Salvando…'; }
+  try {
+    await montarEEnfileirar();
+  } catch (e) {
+    console.error(e);
+    if (b && b.isConnected) { b.disabled = false; b.textContent = rotulo; }
+    toast(/quota|space|storage/i.test(e?.message || '')
+      ? 'O celular está sem espaço para guardar o registro. Libere espaço e tente de novo.'
+      : `Não foi possível salvar o registro: ${e?.message || e}. O que você preencheu continua guardado.`, 7000);
+  }
+}
+
+async function montarEEnfileirar() {
+  await finalizarGravacao();
   const arquivos = [];
   const anexos = [];
   for (const tipo of ['antes', 'depois', 'problema', 'certificado']) {
@@ -183,19 +222,21 @@ async function enviar() {
   });
   await rascunhos.del(r.checklist_id);
   toast(navigator.onLine ? 'Registrando…' : 'Salvo no celular. Vai enviar quando a internet voltar.', 4500);
-  location.hash = `#/cronogramas/ocorrencia/${o.id}`;
+  location.hash = destinoSaida();
   sincronizar();
 }
 
 function sair() {
-  if (gravador) { gravador.cancelar(); gravador = null; clearInterval(timer); }
+  // a gravação só é mexida depois que a pessoa escolhe: "Ficar" continua gravando
   modal((fechar) => h('div', null,
     h('h2', null, 'Sair do registro?'),
     h('p', null, 'O que você já preencheu fica guardado neste celular.'),
+    gravador ? h('p', { class: 'suave pequeno' }, 'A gravação de áudio em andamento será encerrada e guardada.') : null,
     h('div', { class: 'acoes' },
       h('button', { class: 'btn sec', onclick: fechar }, 'Ficar'),
-      h('button', { class: 'btn', onclick: () => { fechar(); location.hash = `#/cronogramas/ocorrencia/${o.id}`; } }, 'Continuar depois')),
+      h('button', { class: 'btn', onclick: async () => { await finalizarGravacao(); fechar(); location.hash = destinoSaida(); } }, 'Continuar depois')),
     h('div', { class: 'acoes' }, h('button', { class: 'btn perigo cheio', onclick: async () => {
-      await rascunhos.del('cron:' + o.id); fechar(); location.hash = `#/cronogramas/ocorrencia/${o.id}`;
+      if (gravador) { clearInterval(timer); try { gravador.cancelar(); } catch { /* */ } gravador = null; }
+      await rascunhos.del('cron:' + o.id); fechar(); location.hash = destinoSaida();
     } }, 'Apagar o que preenchi e sair'))));
 }

@@ -1,9 +1,9 @@
 // Service worker: abre o app na hora (mesmo sem internet) e recebe as notificações push.
 // Ao publicar uma versão nova, troque o número de VERSAO.
-const VERSAO = 'ck-v8';
+const VERSAO = 'ck-v9';
 const ARQUIVOS = [
   './', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/config.js', 'js/supa.js', 'js/idb.js', 'js/ui.js', 'js/nota.js', 'js/media.js', 'js/estado.js', 'js/sync.js', 'js/icones.js', 'js/rascunho.js',
+  'js/app.js', 'js/config.js', 'js/supa.js', 'js/idb.js', 'js/ui.js', 'js/nota.js', 'js/media.js', 'js/estado.js', 'js/sync.js', 'js/icones.js', 'js/rascunho.js', 'js/validar.js',
   'js/telas/inicio.js', 'js/telas/preencher.js', 'js/telas/pendencias.js', 'js/telas/historico.js', 'js/telas/alertas.js',
   'js/telas/painel.js', 'js/telas/relatorios.js', 'js/telas/admin.js', 'js/telas/cronogramas.js', 'js/telas/executar.js', 'js/telas/temperaturas.js', 'js/telas/resultados.js',
   'vendor/supabase.js', 'vendor/591.supabase.js', 'img/trigo.png', 'img/pannemix.png', 'icons/icon-192.png', 'icons/icon-512.png',
@@ -19,15 +19,17 @@ async function limpa(resp) {
   return new Response(corpo, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
 }
 
+// Instala TUDO ou nada: se algum arquivo não baixar (sinal ruim), a instalação falha e a versão
+// anterior continua inteira no celular (antes, um arquivo faltando deixava o app sem abrir offline).
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
-    const c = await caches.open(VERSAO);
-    await Promise.all(ARQUIVOS.map(async (u) => {
-      try {
-        const r = await fetch(new Request(u, { cache: 'reload' }));
-        if (r.ok) await c.put(u, await limpa(r));
-      } catch { /* arquivo some a próxima vez */ }
+    const respostas = await Promise.all(ARQUIVOS.map(async (u) => {
+      const r = await fetch(new Request(u, { cache: 'reload' }));
+      if (!r.ok) throw new Error(`Falhou ao baixar ${u}: ${r.status}`);
+      return [u, await limpa(r)];
     }));
+    const c = await caches.open(VERSAO);
+    await Promise.all(respostas.map(([u, r]) => c.put(u, r)));
     await self.skipWaiting();
   })());
 });
@@ -77,6 +79,12 @@ self.addEventListener('fetch', (e) => {
 });
 
 // ---------------- notificações ----------------
+// só abre rotas do próprio app ("#/..."); qualquer outro endereço vira a aba Avisos
+function urlSegura(u) {
+  const m = typeof u === 'string' && u.match(/^(?:\.?\/)?(#\/[\w\-/]*)$/);
+  return './' + (m ? m[1] : '#/alertas');
+}
+
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'Checklist Pannemix', body: e.data && e.data.text() }; }
@@ -84,13 +92,13 @@ self.addEventListener('push', (e) => {
     body: d.body || '', icon: 'icons/icon-192.png', badge: 'icons/icon-192.png',
     tag: d.tag, renotify: true, requireInteraction: !!d.urgente,
     vibrate: d.urgente ? [300, 100, 300, 100, 300] : [200],
-    data: { url: d.url || './#/alertas' },
+    data: { url: urlSegura(d.url) },
   }));
 });
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const alvo = new URL(e.notification.data?.url || './#/alertas', self.registration.scope).href;
+  const alvo = new URL(urlSegura((e.notification.data?.url || '').replace(/^\.\//, '')), self.registration.scope).href;
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((janelas) => {
     for (const j of janelas) {
       if (j.url.startsWith(self.registration.scope)) { j.navigate(alvo); return j.focus(); }

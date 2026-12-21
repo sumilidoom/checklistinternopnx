@@ -1,8 +1,9 @@
 // CRONOGRAMAS: limpeza programada + manutenção preventiva
 // Tudo editável pela tela (equipamentos, tarefas, frequências). As regras ficam no banco (ck_cr_*).
 import { sb, msgErro, urlsAssinadas, urlAssinada, enviarArquivo } from '../supa.js';
-import { estado, ehGerencia, setorNome, comMemoria } from '../estado.js';
+import { estado, ehGerencia, setorNome, comMemoria, guardarMemoria } from '../estado.js';
 import { tirarFoto, urlBlob } from '../media.js';
+import { itensFila } from '../sync.js';
 import { ic } from '../icones.js';
 import {
   h, limpar, toast, modal, confirmar, verFoto, esqueleto, hojeISO, somarDias, inicioSemana, inicioMes,
@@ -122,8 +123,17 @@ async function desenharKpis(el) {
 }
 
 // =================================================================== AGENDA
+// datas já registradas neste celular e esperando internet (não podem ser registradas de novo)
+let naFila = new Map();
+async function atualizarNaFila() {
+  naFila = new Map((await itensFila().catch(() => []))
+    .filter((f) => f.rpc === 'ck_cr_registrar_execucao' && f.payload?.ocorrencia_id)
+    .map((f) => [f.payload.ocorrencia_id, f]));
+}
+
 async function agenda(corpo) {
   const hoje = hojeISO();
+  await atualizarNaFila();
   estadoAgenda.mes ||= inicioMes(hoje);
   const filtros = h('div', { class: 'filtros' },
     h('div', { class: 'chips' }, [['hoje', 'Hoje'], ['semana', 'Esta semana'], ['mes', 'Mês'], ['atrasadas', 'Atrasadas']].map(([v, n]) =>
@@ -149,7 +159,7 @@ async function agenda(corpo) {
   }
   const buscar = async () => {
     let q = sb.from('ck_ocorrencias')
-      .select('id, data_original, data_prevista, status, verificacao, reprogramacoes, tarefa:ck_tarefas!inner(id, codigo, titulo, tipo, setor_executor_id, equipamento_id, para_maquina, terceirizada, exige_verificacao, tempo_estimado_min, status, equipamento:ck_equipamentos!inner(id, nome, status))')
+      .select('id, data_original, data_prevista, status, verificacao, reprogramacoes, tarefa:ck_tarefas!inner(id, codigo, titulo, tipo, setor_executor_id, equipamento_id, para_maquina, terceirizada, exige_verificacao, tempo_estimado_min, status, passos, produtos_epi, foto_referencia_url, equipamento:ck_equipamentos!inner(id, nome, status))')
       .neq('tarefa.status', 'arquivada').order('data_prevista').limit(1500);
     if (v === 'hoje') q = q.or(`data_prevista.eq.${hoje},status.eq.atrasada`);
     else if (v === 'atrasadas') q = q.eq('status', 'atrasada');
@@ -171,17 +181,23 @@ async function agenda(corpo) {
 
 function itemOcorrencia(o) {
   const t = o.tarefa;
-  return h('a', { class: `item-ck ${(STATUS_OC[o.status] || [])[2] || ''}`, href: `#/cronogramas/ocorrencia/${o.id}` },
+  const fila = naFila.get(o.id);
+  const aberta = ['prevista', 'atrasada'].includes(o.status);
+  // sem internet o detalhe não abre: vai direto para o registro (se ainda puder registrar)
+  const href = fila ? null : navigator.onLine ? `#/cronogramas/ocorrencia/${o.id}` : aberta && podeExecutar(t) ? `#/executar/${o.id}` : null;
+  // a agenda já tem tudo que o registro precisa: guarda para abrir sem internet
+  if (href && href.startsWith('#/executar/')) guardarMemoria(`cr_oc:${o.id}`, o);
+  return h(href ? 'a' : 'div', { class: `item-ck ${fila ? (fila.erro ? 'atrasado' : 'fila') : (STATUS_OC[o.status] || [])[2] || ''}`, href },
     h('div', { class: 'corpo' },
       h('div', { class: 'nome' }, t.titulo),
       h('div', { class: 'detalhe' }, `${t.equipamento.nome}, ${TIPO[t.tipo]}, ${setorNome(t.setor_executor_id)}`),
       h('div', { class: 'chips', style: { marginTop: '6px' } },
-        etiquetaStatus(o),
+        fila ? h('span', { class: `etiqueta ${fila.erro ? 'atrasado' : 'fila'}` }, fila.erro ? 'Registro não aceito' : 'Esperando internet') : etiquetaStatus(o),
         o.data_prevista !== o.data_original ? h('span', { class: 'etiqueta neutra' }, `Reprogramada (era ${dataBR(o.data_original).slice(0, 5)})`) : null,
         t.para_maquina ? h('span', { class: 'etiqueta fila' }, 'Para a máquina') : null,
         o.verificacao === 'pendente' ? h('span', { class: 'etiqueta neutra' }, 'Aguardando Qualidade') : null,
         o.verificacao === 'reprovada' ? h('span', { class: 'etiqueta atrasado' }, 'Reprovada') : null)),
-    ic('seta', 18));
+    href ? ic('seta', 18) : null);
 }
 
 function porDia(lista) {
@@ -566,6 +582,14 @@ async function alteracoes(corpo) {
 
 // =================================================================== DETALHE DA DATA
 async function telaOcorrencia(main, id) {
+  await atualizarNaFila();
+  if (!navigator.onLine) {
+    const f = naFila.get(id);
+    return limpar(main, h('a', { class: 'voltar-link', href: '#/cronogramas' }, ic('voltar', 16), 'Agenda'),
+      h('div', { class: 'vazio' }, f ? 'Registro guardado neste celular: vai ser enviado quando a internet voltar.'
+        : 'Sem internet: o detalhe desta data abre quando o sinal voltar. Para registrar a execução agora, use o botão abaixo.'),
+      f ? null : h('a', { class: 'btn', href: `#/executar/${id}` }, ic('ok', 18), 'Registrar execução'));
+  }
   limpar(main, esqueleto(18, 40, 200, 200));
   const [{ data: o, error }, { data: reprogs }, { data: execs }] = await Promise.all([
     sb.from('ck_ocorrencias').select('*, tarefa:ck_tarefas(*, equipamento:ck_equipamentos(*))').eq('id', id).maybeSingle(),
@@ -584,7 +608,9 @@ async function telaOcorrencia(main, id) {
   const recarregar = () => telaOcorrencia(main, id);
 
   const acoes = h('div', { class: 'acoes' });
-  if (aberta && podeExecutar(t)) {
+  if (aberta && naFila.has(o.id)) {
+    acoes.append(h('span', { class: 'etiqueta fila' }, 'Registro guardado neste celular, esperando envio'));
+  } else if (aberta && podeExecutar(t)) {
     acoes.append(
       h('a', { class: 'btn', href: `#/executar/${o.id}` }, ic('ok', 18), 'Registrar execução'),
       h('button', { class: 'btn sec', onclick: () => reprogramar(o, recarregar) }, ic('cronograma', 18), 'Reprogramar'),

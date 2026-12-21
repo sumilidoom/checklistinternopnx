@@ -1,9 +1,10 @@
 import { sb, msgErro } from './supa.js';
 import { estado, carregarBase, ehGerencia, setorNome } from './estado.js';
-import { h, limpar, toast, confirmar } from './ui.js';
+import { h, limpar, toast, confirmar, modal } from './ui.js';
 import { ic } from './icones.js';
 import { sincronizar, aoMudarFila, itensFila } from './sync.js';
-import { limparTudo } from './idb.js';
+import { limparTudo, rascunhos, definirDonoRascunhos } from './idb.js';
+import { novoPinValido } from './validar.js';
 import { DOMINIO_LOGIN, VAPID_PUBLIC_KEY } from './config.js';
 
 import * as inicio from './telas/inicio.js';
@@ -20,6 +21,8 @@ import * as temperaturas from './telas/temperaturas.js';
 import * as resultados from './telas/resultados.js';
 
 const app = document.getElementById('app');
+// rascunhos guardados por usuário (celular compartilhado)
+definirDonoRascunhos(() => estado.sessao?.user?.id || null);
 
 // ---------------------------------------------------------------- rotas
 const ROTAS = [
@@ -64,17 +67,27 @@ const NAV_GERENCIA = [
 const NOMES_ROTA = { inicio: 'Início', resultados: 'Resultados das áreas', pendencias: 'Pendências', historico: 'Histórico', alertas: 'Avisos', painel: 'Painel', relatorios: 'Relatórios', admin: 'Cadastros', cronogramas: 'Cronogramas', temperaturas: 'Temperaturas' };
 
 let naoLidos = 0;
-let qtdFila = 0;
+let qtdFila = 0;   // esperando envio
+let qtdErro = 0;   // recusados pelo servidor: não saem sozinhos
 let filaIdadeH = 0; // há quantas horas o item mais antigo da fila está esperando
 let avisouFilaParada = false;
 
+// tela atual: avisada ao sair (ex.: para desligar o microfone de uma gravação em andamento)
+let telaAtual = null;
+function sairDaTela() {
+  try { telaAtual?.aoSair?.(); } catch (e) { console.warn(e); }
+  telaAtual = null;
+}
+
 async function rotear() {
+  sairDaTela();
   if (!estado.sessao) return telaLogin();
   const hash = location.hash || (ehGerencia() ? '#/painel' : '#/inicio');
   const rota = ROTAS.find((r) => r.re.test(hash));
   if (!rota) { location.hash = ehGerencia() ? '#/painel' : '#/inicio'; return; }
   if (rota.gerencia && !ehGerencia()) { location.hash = '#/inicio'; return; }
   const params = hash.match(rota.re).slice(1);
+  telaAtual = rota.tela;
 
   if (rota.cheia) {
     document.body.classList.remove('menu-aberto', 'eu-aberto');
@@ -154,6 +167,7 @@ function estrutura(ativo) {
   const eu = h('div', { class: 'eu-menu', role: 'menu' },
     h('div', { class: 'quem' }, h('b', null, nome), h('span', null, ger ? 'Gerência' : `Gestor da ${sub}`)),
     h('a', { href: '#/alertas', role: 'menuitem', onclick: () => document.body.classList.remove('eu-aberto') }, ic('aviso', 18), 'Avisos e notificações'),
+    h('button', { role: 'menuitem', onclick: () => { document.body.classList.remove('eu-aberto'); trocarPin(); } }, ic('admin', 18), 'Trocar meu PIN'),
     h('button', { role: 'menuitem', onclick: sair }, ic('sair', 18), 'Sair'));
 
   setTimeout(pintarSync, 0);
@@ -174,8 +188,14 @@ function pintarSync() {
     const parado = qtdFila && filaIdadeH >= 6 ? `, parado há ${Math.floor(filaIdadeH)} h` : '';
     if (!navigator.onLine) { el.classList.add('offline'); txt = qtdFila ? `Sem internet, ${qtdFila} na fila${parado}` : 'Sem internet'; }
     else if (qtdFila) { el.classList.add('fila'); txt = `Enviando ${qtdFila}${parado}`; }
+    if (qtdErro) {
+      el.classList.add('com-erro');
+      txt = (qtdFila || !navigator.onLine ? txt + ' · ' : '') + `${qtdErro} com erro, toque para ver`;
+    }
     el.title = txt;
-    limpar(el, h('span', null, txt));
+    limpar(el, qtdErro
+      ? h('a', { href: '#/inicio', onclick: () => { if (location.hash === '#/inicio') rotear(); } }, txt)
+      : h('span', null, txt));
   }
   const c = document.getElementById('cont-alertas');
   if (c) { c.textContent = naoLidos > 9 ? '9+' : naoLidos; c.classList.toggle('oculto', !naoLidos); }
@@ -192,8 +212,10 @@ async function atualizarNaoLidos() {
 export { atualizarNaoLidos };
 
 aoMudarFila((itens) => {
-  qtdFila = itens.length;
-  const datas = itens.map((i) => Date.parse(i.enfileirado_em)).filter(Number.isFinite);
+  const esperando = itens.filter((i) => !i.erro);
+  qtdFila = esperando.length;
+  qtdErro = itens.length - esperando.length;
+  const datas = esperando.map((i) => Date.parse(i.enfileirado_em)).filter(Number.isFinite);
   filaIdadeH = datas.length ? (Date.now() - Math.min(...datas)) / 3_600_000 : 0;
   // checklist guardado há horas sem conseguir enviar: avisa uma vez (o limite do servidor é 48 h)
   if (filaIdadeH >= 6 && !avisouFilaParada) {
@@ -207,11 +229,12 @@ window.addEventListener('online', () => { estado.online = true; pintarSync(); })
 window.addEventListener('offline', () => { estado.online = false; pintarSync(); });
 window.addEventListener('ck-enviado', (e) => {
   const n = e.detail?.nota;
-  if (e.detail?.rpc === 'ck_cr_registrar_execucao') toast(e.detail.no_prazo === false ? 'Tarefa registrada (com atraso).' : 'Tarefa registrada.');
+  if (e.detail?.rpc === 'ck_pendencia_criar') toast('Pendência aberta. O setor responsável foi avisado.');
+  else if (e.detail?.rpc === 'ck_cr_registrar_execucao') toast(e.detail.no_prazo === false ? 'Tarefa registrada (com atraso).' : 'Tarefa registrada.');
   else if (e.detail?.questionario) toast('Questionário enviado. Obrigado!');
   else if (e.detail?.inspecao) toast(n === null || n === undefined ? 'Inspeção enviada.' : `Inspeção enviada. Nota ${String(n).replace('.', ',')}.`);
   else toast(n === null || n === undefined ? 'Checklist enviado.' : `Checklist enviado. Nota ${String(n).replace('.', ',')}.`);
-  if (/^#\/(inicio|historico|cronogramas|resultados)/.test(location.hash)) rotear();
+  if (/^#\/(inicio|historico|cronogramas|resultados|pendencias$)/.test(location.hash)) rotear();
 });
 window.addEventListener('ck-sessao-expirada', () => toast('Sua sessão expirou. Saia e entre de novo para enviar.', 6000));
 window.addEventListener('hashchange', rotear);
@@ -247,19 +270,55 @@ function telaLogin(erro) {
     h('div', { class: 'cartao bloco' },
       h('h1', null, 'Entrar'),
       h('p', { class: 'suave' }, 'Use o usuário e o PIN que a gerência cadastrou para você.'),
-      form),
+      form,
+      h('p', { class: 'suave pequeno', style: { marginTop: '.8rem' } }, 'Esqueceu o PIN? Peça à gerência para redefinir em Cadastros > Usuários.')),
     h('span', { class: 'lema' }, 'O pão nosso é para todos')));
   usuario.focus();
 }
 
 async function sair() {
+  document.body.classList.remove('eu-aberto');
   const pendentes = (await itensFila()).length;
-  const ok = await confirmar('Sair do app?',
-    pendentes ? `Atenção: ${pendentes} checklist(s) ainda não foram enviados. Eles continuam guardados neste celular e vão ser enviados quando você entrar de novo.` : null,
-    'Sair');
+  const comecados = (await rascunhos.todos().catch(() => [])).length;
+  const avisos = [];
+  if (pendentes) avisos.push(`${pendentes} checklist(s) ainda não foram enviados. Eles continuam guardados neste celular e vão ser enviados quando você entrar de novo.`);
+  if (comecados) avisos.push(`${comecados} checklist(s) começado(s) e não terminado(s) ficam guardados só para você: continue quando entrar de novo neste celular.`);
+  const ok = await confirmar('Sair do app?', avisos.length ? `Atenção: ${avisos.join(' ')}` : null, 'Sair');
   if (!ok) return;
+  // os avisos (push) deste celular param de chegar para você
+  await cancelarPushDesteAparelho().catch((e) => console.warn('push', e));
   await limparTudo();
   await sb.auth.signOut();
+}
+
+// troca do próprio PIN (mínimo 6 caracteres, digitado duas vezes)
+function trocarPin() {
+  modal((fechar) => {
+    const novo = h('input', { type: 'password', autocomplete: 'new-password', inputmode: 'numeric', id: 'pin-novo' });
+    const rep2 = h('input', { type: 'password', autocomplete: 'new-password', inputmode: 'numeric', id: 'pin-rep' });
+    const msg = h('div');
+    const salvar = h('button', { class: 'btn', type: 'submit' }, 'Salvar novo PIN');
+    return h('form', {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const v = novoPinValido(novo.value, rep2.value);
+        if (v.erro) return limpar(msg, h('div', { class: 'erro-msg' }, v.erro));
+        salvar.disabled = true; salvar.textContent = 'Salvando…';
+        const { error } = await sb.auth.updateUser({ password: v.pin });
+        if (error) {
+          salvar.disabled = false; salvar.textContent = 'Salvar novo PIN';
+          return limpar(msg, h('div', { class: 'erro-msg' }, /same|different/i.test(error.message || '') ? 'O PIN novo precisa ser diferente do atual.' : msgErro(error)));
+        }
+        fechar(); toast('PIN trocado. Use o novo da próxima vez que entrar.', 5000);
+      },
+    },
+    h('h2', null, 'Trocar meu PIN'),
+    h('p', { class: 'suave pequeno' }, 'Pelo menos 6 números (ou uma senha). Não use 123456 nem números repetidos.'),
+    msg,
+    h('label', { class: 'campo', for: 'pin-novo' }, h('span', null, 'Novo PIN'), novo),
+    h('label', { class: 'campo', for: 'pin-rep' }, h('span', null, 'Repita o novo PIN'), rep2),
+    h('div', { class: 'acoes' }, h('button', { class: 'btn sec', type: 'button', onclick: fechar }, 'Cancelar'), salvar));
+  });
 }
 
 // ---------------------------------------------------------------- push
@@ -287,33 +346,83 @@ export async function ativarPush() {
   const sub = await reg.pushManager.getSubscription()
     || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chaveVapid(chave) });
   const j = sub.toJSON();
-  const { error } = await sb.from('ck_push_inscricoes').upsert(
-    { usuario_id: estado.sessao.user.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth },
-    { onConflict: 'endpoint' });
+  // a função do banco "assume" o aparelho para quem está logado (celular compartilhado)
+  const { error } = await sb.rpc('ck_push_inscrever', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth });
   if (error) throw error;
 }
+// avisos ligados neste celular PARA ESTE USUÁRIO (não basta o navegador ter a inscrição)
 export async function pushAtivo() {
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || Notification.permission !== 'granted') return false;
   const reg = await navigator.serviceWorker.ready;
-  return !!(await reg.pushManager.getSubscription());
+  const sub = await reg.pushManager.getSubscription();
+  if (!sub) return false;
+  if (!navigator.onLine) return true; // sem internet não dá para conferir: confia no aparelho
+  const { data, error } = await sb.rpc('ck_push_meu', { p_endpoint: sub.endpoint });
+  if (error) throw error;
+  return !!data;
+}
+// o navegador suporta avisos e ainda não foram bloqueados (para mostrar o convite no Início)
+export const pushPossivel = () => 'serviceWorker' in navigator && 'PushManager' in window && window.Notification && Notification.permission !== 'denied';
+async function cancelarPushDesteAparelho() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+  const reg = await navigator.serviceWorker.getRegistration();
+  const sub = reg && await reg.pushManager.getSubscription();
+  if (!sub) return;
+  if (navigator.onLine) await sb.rpc('ck_push_cancelar', { p_endpoint: sub.endpoint });
+  await sub.unsubscribe();
 }
 
 // ---------------------------------------------------------------- início
+// versão nova publicada: recarrega só se não houver nada sendo preenchido; senão, oferece um botão
+const emPreenchimento = () => /^#\/(preencher|executar)/.test(location.hash) || !!document.querySelector('.modal-fundo');
+function avisarNovaVersao() {
+  if (document.getElementById('nova-versao')) return;
+  // o que estava sendo preenchido já fica salvo no celular a cada toque
+  document.body.append(h('button', { id: 'nova-versao', class: 'nova-versao', onclick: () => location.reload() },
+    'Nova versão do app: toque para atualizar'));
+}
+
+function telaErroInicio(e) {
+  console.error(e);
+  limpar(app, h('div', { class: 'login' },
+    h('div', { class: 'cartao bloco' },
+      h('h1', null, 'Não foi possível abrir o checklist'),
+      h('p', { class: 'suave' }, navigator.onLine
+        ? 'Aconteceu um erro ao abrir o app. Os checklists guardados neste celular continuam salvos.'
+        : 'Sem internet e o app ainda não terminou de baixar neste celular. Os checklists guardados continuam salvos.'),
+      h('div', { class: 'erro-msg pequeno' }, msgErro(e)),
+      h('button', { class: 'btn cheio', onclick: () => location.reload() }, 'Recarregar'))));
+}
+
 async function iniciar() {
+  try {
+    await iniciarApp();
+  } catch (e) {
+    telaErroInicio(e);
+  }
+}
+window.addEventListener('unhandledrejection', (ev) => {
+  // erro antes de a primeira tela aparecer: mostra a tela de erro em vez de ficar parado em "Abrindo…"
+  if (app.querySelector('.carregando')) telaErroInicio(ev.reason);
+});
+
+async function iniciarApp() {
   if ('serviceWorker' in navigator) {
     const jaControlado = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch((e) => console.warn('SW', e));
-    let recarregou = false;
+    let avisou = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!jaControlado || recarregou) return;
-      recarregou = true;
-      // versão nova publicada: recarrega, a não ser no meio de um checklist (as respostas ficam salvas)
-      if (!location.hash.startsWith('#/preencher')) location.reload();
+      if (!jaControlado || avisou) return;
+      avisou = true;
+      if (emPreenchimento()) avisarNovaVersao();
+      else location.reload();
     });
   }
+  if (!window.supabase) throw new Error('Arquivos do app incompletos neste celular. Conecte à internet e recarregue.');
   const { data } = await sb.auth.getSession();
   estado.sessao = data.session;
-  qtdFila = (await itensFila()).length;
+  const fila0 = await itensFila();
+  qtdFila = fila0.filter((i) => !i.erro).length; qtdErro = fila0.length - qtdFila;
   // pede ao navegador para NÃO apagar os dados do app (fila e rascunhos) quando faltar espaço ou ficar dias sem abrir
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if (estado.sessao) await entrar();
@@ -343,7 +452,8 @@ async function entrar() {
     await sb.auth.signOut();
     return telaLogin('Seu usuário está desativado. Fale com a gerência.');
   }
-  qtdFila = (await itensFila()).length;
+  const fila1 = await itensFila();
+  qtdFila = fila1.filter((i) => !i.erro).length; qtdErro = fila1.length - qtdFila;
   await rotear();
   sincronizar();
   if (tinhaCopia && navigator.onLine) carregarBase({ forcar: true }).catch(() => {});

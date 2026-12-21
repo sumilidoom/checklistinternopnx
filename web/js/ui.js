@@ -50,6 +50,22 @@ export function modal(conteudo, { aoFechar } = {}) {
   return fechar;
 }
 
+// botão com trava contra toque duplo: desabilita enquanto a ação roda
+export function acao(fn) {
+  return async (ev) => {
+    const b = ev?.currentTarget;
+    if (b && b.disabled) return;
+    if (b) b.disabled = true;
+    try { return await fn(ev); } finally { if (b && b.isConnected) b.disabled = false; }
+  };
+}
+
+// aviso de dados guardados (sem internet)
+export function avisoCache(em) {
+  return h('div', { class: 'aviso-cache', role: 'status' },
+    em ? `Sem internet: mostrando os dados de ${dataHora(em)}. Só para consulta.` : 'Sem internet: mostrando os últimos dados guardados. Só para consulta.');
+}
+
 export function confirmar(titulo, texto, rotuloSim = 'Sim', perigo = false) {
   return new Promise((ok) => {
     let resp = false;
